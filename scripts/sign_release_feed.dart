@@ -4,18 +4,19 @@ import 'dart:typed_data';
 
 import 'package:ed25519_edwards/ed25519_edwards.dart' as ed;
 
-dynamic _canonicalize(dynamic obj) {
+dynamic _canonicalize(dynamic obj, {bool root = true}) {
   if (obj == null || obj is! Map) {
     if (obj is List) {
-      return obj.map(_canonicalize).toList();
+      return obj.map((e) => _canonicalize(e, root: false)).toList();
     }
     return obj;
   }
   final sortedKeys = obj.keys.map((k) => k.toString()).toList()..sort();
   final result = <String, dynamic>{};
   for (final key in sortedKeys) {
-    if (key == 'signature') continue;
-    result[key] = _canonicalize(obj[key]);
+    // Only the root-level signature is excluded (must match the clients' canonicalization).
+    if (root && key == 'signature') continue;
+    result[key] = _canonicalize(obj[key], root: false);
   }
   return result;
 }

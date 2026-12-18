@@ -14,8 +14,11 @@ pub const VENDOR_PUBLIC_KEY_BYTES: [u8; 32] = [
     0x5f, 0x1b, 0x9f, 0x17, 0xbe, 0x71, 0xbd, 0xd7, 0x2f, 0x03, 0x63, 0xb7, 0xa1, 0xf5, 0x15, 0x55,
 ];
 
-/// Deterministic RFC 8032 test public key accepted only in unit tests / debug builds.
-#[cfg(any(test, debug_assertions))]
+/// Deterministic RFC 8032 test public key (its private seed is the all-zero seed and is therefore
+/// PUBLIC KNOWLEDGE). It is accepted ONLY in unit tests or when the explicit, opt-in
+/// `test-license-key` Cargo feature is enabled. It is NEVER accepted merely because
+/// `debug_assertions` is on (previous behaviour let anyone forge Pro certificates on debug builds).
+#[cfg(any(test, feature = "test-license-key"))]
 pub const TEST_VENDOR_PUBLIC_KEY_BYTES: [u8; 32] = [
     0x3b, 0x6a, 0x27, 0xbc, 0xce, 0xb6, 0xa4, 0x2d, 0x62, 0xa3, 0xa8, 0xd0, 0x2a, 0x6f, 0x0d, 0x73,
     0x65, 0x32, 0x15, 0x77, 0x1d, 0xe2, 0x43, 0xa6, 0x3a, 0xc0, 0x48, 0xa1, 0x8b, 0x59, 0xda, 0x29,
@@ -85,6 +88,12 @@ impl ProLicenseCert {
         if self.license_id.trim().is_empty() {
             return Err(BesideError::Transfer("License ID cannot be empty".into()));
         }
+        // The canonical signed message is ':'-delimited; reject IDs that could blur field boundaries.
+        if self.license_id.contains(':') || self.license_id.chars().any(|c| c.is_control()) {
+            return Err(BesideError::Transfer(
+                "License ID contains forbidden characters".into(),
+            ));
+        }
 
         let cert_fp = self.device_fingerprint.trim().to_lowercase();
         let local_fp = local_device_fingerprint.trim().to_lowercase();
@@ -132,7 +141,7 @@ impl ProLicenseCert {
             .as_secs();
         let res =
             self.verify_with_public_key(local_device_fingerprint, &VENDOR_PUBLIC_KEY_BYTES, now);
-        #[cfg(any(test, debug_assertions))]
+        #[cfg(any(test, feature = "test-license-key"))]
         if res.is_err() {
             return self.verify_with_public_key(
                 local_device_fingerprint,
@@ -329,11 +338,19 @@ pub fn verify_and_save_pro_license(
     cert.verify(&dev_cert.fingerprint)?;
 
     let path = license_file_path(config_dir);
-    let tmp_path = path.with_extension("tmp");
+    let tmp_path = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
     let pretty = serde_json::to_vec_pretty(&cert)
         .map_err(|e| BesideError::Transfer(format!("Serialization error: {}", e)))?;
-    std::fs::write(&tmp_path, pretty)?;
-    std::fs::rename(&tmp_path, &path)?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(&pretty)?;
+        f.sync_all()?;
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, &path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
 
     Ok(cert)
 }
@@ -359,7 +376,7 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 
 pub fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     let trimmed = hex.trim();
-    if !trimmed.len().is_multiple_of(2) {
+    if trimmed.len() % 2 != 0 {
         return None;
     }
     let mut out = Vec::with_capacity(trimmed.len() / 2);
@@ -593,5 +610,31 @@ mod tests {
             assert!(!is_pro_unlocked(tmp.path()));
             set_store_pro_unlocked_flag(false);
         }
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    const SEED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    #[test]
+    fn license_id_with_delimiter_is_rejected() {
+        let fp = "a".repeat(64);
+        let cert = sign_pro_license_cert(SEED, "EVIL:ID", &fp, 1, None).unwrap();
+        assert!(cert.verify_with_public_key(&fp, &TEST_VENDOR_PUBLIC_KEY_BYTES, 2).is_err());
+    }
+
+    #[test]
+    fn test_key_is_not_the_production_key() {
+        assert_ne!(VENDOR_PUBLIC_KEY_BYTES, TEST_VENDOR_PUBLIC_KEY_BYTES);
+    }
+
+    #[test]
+    fn decode_hex_rejects_odd_and_invalid() {
+        assert!(decode_hex("abc").is_none());
+        assert!(decode_hex("zz").is_none());
+        assert_eq!(decode_hex("0aFF").unwrap(), vec![0x0a, 0xff]);
     }
 }

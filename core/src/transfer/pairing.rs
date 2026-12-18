@@ -64,7 +64,7 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 
 /// Decodes lowercase hexadecimal string to raw bytes.
 pub fn decode_hex(hex: &str) -> Result<Vec<u8>, BesideError> {
-    if !hex.len().is_multiple_of(2) {
+    if hex.len() % 2 != 0 {
         return Err(BesideError::Protocol("Hex string has odd length".into()));
     }
     let mut bytes = Vec::with_capacity(hex.len() / 2);

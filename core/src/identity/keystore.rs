@@ -55,18 +55,43 @@ fn resolve_dek(dir: &Path) -> Result<[u8; 32], BesideError> {
             dek.copy_from_slice(&bytes);
             return Ok(dek);
         }
+        // Fail closed: never silently overwrite an existing (possibly truncated) DEK,
+        // doing so would permanently orphan every key already encrypted with it.
+        return Err(BesideError::Transfer(format!(
+            "Keystore DEK file {} is corrupt (expected 32 bytes, found {}); refusing to overwrite it",
+            fallback_path.display(),
+            bytes.len()
+        )));
     }
 
     let rng = SystemRandom::new();
     let mut dek = [0u8; 32];
     rng.fill(&mut dek)
         .map_err(|_| BesideError::Transfer("Failed to generate random DEK".into()))?;
-    std::fs::write(&fallback_path, dek)?;
 
+    // Create atomically with 0600 from the first byte so the DEK is never
+    // world-readable (previous code wrote with the default umask, then chmod'ed).
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&fallback_path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(&fallback_path) {
+        Ok(mut f) => {
+            std::io::Write::write_all(&mut f, &dek)?;
+            f.sync_all()?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Lost a creation race with another thread/process: use the winner's key.
+            let bytes = std::fs::read(&fallback_path)?;
+            if bytes.len() != 32 {
+                return Err(BesideError::Transfer("Keystore DEK file is incomplete".into()));
+            }
+            dek.copy_from_slice(&bytes);
+        }
+        Err(e) => return Err(e.into()),
     }
 
     Ok(dek)
@@ -146,5 +171,29 @@ mod tests {
         let last = tampered.len() - 1;
         tampered[last] ^= 0x01;
         assert!(unprotect_data(tmp.path(), &tampered).is_err());
+    }
+
+    #[test]
+    fn test_corrupt_dek_file_is_never_overwritten() {
+        let tmp = tempdir().unwrap();
+        let dek_path = tmp.path().join(".keystore_dek");
+        std::fs::write(&dek_path, [7u8; 5]).unwrap();
+        assert!(protect_data(tmp.path(), b"x").is_err());
+        // The truncated file must be left untouched for forensic recovery.
+        assert_eq!(std::fs::read(&dek_path).unwrap(), vec![7u8; 5]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_fallback_dek_file_is_created_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempdir().unwrap();
+        protect_data(tmp.path(), b"x").unwrap();
+        let mode = std::fs::metadata(tmp.path().join(".keystore_dek"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

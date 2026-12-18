@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS licenses (
     created_at INTEGER NOT NULL,
     last_gumroad_verified_at INTEGER,
     reclaim_count INTEGER NOT NULL DEFAULT 0,
-    reclaim_window_start INTEGER
+    reclaim_window_start INTEGER,
+    organization TEXT
 );
 
 CREATE TABLE IF NOT EXISTS device_activations (
@@ -63,3 +64,6 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE INDEX IF NOT EXISTS idx_reviews_approved
     ON reviews(is_approved, allow_website_display, created_at DESC);
 
+
+CREATE INDEX IF NOT EXISTS idx_licenses_organization ON licenses(organization);
+CREATE INDEX IF NOT EXISTS idx_audit_created_at ON activation_audit_log(created_at);

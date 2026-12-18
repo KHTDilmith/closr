@@ -17,12 +17,17 @@ pub async fn read_message_with_timeout<R: AsyncRead + Unpin>(
     Ok(msg)
 }
 
-/// Writes a control message to an async stream.
+/// Writes a control message to an async stream with a write timeout.
 pub async fn write_message<W: AsyncWrite + Unpin>(
     writer: &mut W,
     msg: &ControlMessage,
 ) -> Result<(), BesideError> {
     let payload = msg.serialize()?;
-    write_frame(writer, &payload).await?;
+    tokio::time::timeout(
+        Duration::from_secs(crate::CONTROL_READ_TIMEOUT_SECS),
+        write_frame(writer, &payload),
+    )
+    .await
+    .map_err(|_| ProtocolError::Timeout("writing control message"))??;
     Ok(())
 }

@@ -930,7 +930,24 @@ where
             "Manifest total_files mismatch".into(),
         )));
     }
-    let calc_bytes: u64 = files.iter().map(|f| f.size).sum();
+    let calc_bytes: u64 = match files
+        .iter()
+        .try_fold(0u64, |acc, f| acc.checked_add(f.size))
+    {
+        Some(total) => total,
+        None => {
+            let resp = ControlMessage::TransferResponse {
+                version: PROTOCOL_VERSION,
+                transfer_id,
+                decision: TransferDecision::Decline,
+                reason: Some("Manifest total_bytes overflow".into()),
+            };
+            write_message(stream, &resp).await?;
+            return Err(BesideError::Protocol(ProtocolError::InvalidFrame(
+                "Manifest total_bytes overflow".into(),
+            )));
+        }
+    };
     if total_bytes != calc_bytes {
         let resp = ControlMessage::TransferResponse {
             version: PROTOCOL_VERSION,
@@ -1131,7 +1148,7 @@ where
         };
 
         let mut remaining = file_size;
-        let mut stream_err = false;
+        let mut stream_err: Option<BesideError> = None;
 
         while remaining > 0 {
             // Cancellation check
@@ -1154,8 +1171,18 @@ where
                     .await
                 {
                     Ok(Ok(n)) if n > 0 => n,
-                    _ => {
-                        stream_err = true;
+                    Ok(Ok(_)) => {
+                        stream_err = Some(BesideError::Protocol(ProtocolError::ConnectionClosed));
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        stream_err = Some(BesideError::Io(e));
+                        break;
+                    }
+                    Err(_) => {
+                        stream_err = Some(BesideError::Protocol(ProtocolError::Timeout(
+                            "stalled file stream",
+                        )));
                         break;
                     }
                 };
@@ -1183,9 +1210,9 @@ where
             remaining -= n as u64;
         }
 
-        if stream_err {
+        if let Some(err) = stream_err {
             part_writer.abort().await?;
-            return Err(BesideError::Protocol(ProtocolError::ConnectionClosed));
+            return Err(err);
         }
 
         let complete_msg = read_message_with_timeout(stream, CONTROL_READ_TIMEOUT_SECS).await?;
@@ -1205,14 +1232,18 @@ where
 
         match part_writer.finalize(&sha256_final).await {
             Ok(final_path) => {
-                // Best-effort mtime preservation
+                // Best-effort mtime preservation off the Tokio async worker thread
                 if let Some(mtime_secs) = mtime {
-                    let system_time = std::time::UNIX_EPOCH + Duration::from_secs(mtime_secs);
-                    let times = std::fs::FileTimes::new().set_modified(system_time);
-                    let _ = std::fs::OpenOptions::new()
-                        .write(true)
-                        .open(&final_path)
-                        .and_then(|f| f.set_times(times));
+                    let path_for_mtime = final_path.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let system_time = std::time::UNIX_EPOCH + Duration::from_secs(mtime_secs);
+                        let times = std::fs::FileTimes::new().set_modified(system_time);
+                        let _ = std::fs::OpenOptions::new()
+                            .write(true)
+                            .open(&path_for_mtime)
+                            .and_then(|f| f.set_times(times));
+                    })
+                    .await;
                 }
 
                 let ack = ControlMessage::FileTransferAck {

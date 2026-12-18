@@ -829,18 +829,21 @@ class FeedSignatureVerifier {
     return false;
   }
 
-  static dynamic _canonicalize(dynamic obj) {
+  /// Canonical form of the signed payload. Only the ROOT-level `signature` field is excluded:
+  /// stripping a key named `signature` at any depth let an attacker alter nested fields of that name
+  /// without invalidating the feed signature. (Signers use the identical rule.)
+  static dynamic _canonicalize(dynamic obj, {bool root = true}) {
     if (obj == null || obj is! Map) {
       if (obj is List) {
-        return obj.map(_canonicalize).toList();
+        return obj.map((e) => _canonicalize(e, root: false)).toList();
       }
       return obj;
     }
     final sortedKeys = obj.keys.map((k) => k.toString()).toList()..sort();
     final result = <String, dynamic>{};
     for (final key in sortedKeys) {
-      if (key == 'signature') continue;
-      result[key] = _canonicalize(obj[key]);
+      if (root && key == 'signature') continue;
+      result[key] = _canonicalize(obj[key], root: false);
     }
     return result;
   }

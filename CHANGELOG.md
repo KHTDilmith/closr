@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0] - 2026-12-19
+
+### Added
+- **Local-First LAN Voice & Video Calling (Windows & Android)**: Added peer-to-peer WebRTC calling (`flutter_webrtc`, `CallController`, `CallScreen`) using Closr's existing encrypted mTLS 1.3 peer channel for signaling (`__CLOSR_CALL_V1__:`) with zero cloud servers. Includes Voice & Video call buttons in Chat headers, global incoming call auto-presentation, mute/camera/flip/speaker controls, and Android camera/microphone permissions.
+- **Activity Search, Quick Filters & Privacy-Preserving Team Review (Windows & Android)**: Added multi-term activity search, quick filter presets (`Sent`, `Received`, `Today`, `100 MiB+`, `Needs attention`, `Group transfers`), async folder expansion, aggregate-only Team Review CSV export, and `scripts/team_review.py` offline gate.
+- **Smart Inbox Auto-Sort (`core/src/smart_inbox.rs`)**: Collision-safe auto-organization of incoming files by peer, file type, month, or custom extension rules.
+- **Managed Team Policy Engine & Tamper-Evident Audit Log (`core/src/policy.rs`, `core/src/audit.rs`)**: Ed25519-signed `managed_policy.json` with anti-rollback serials, quiet hours, and hash-chained `audit.jsonl` with anchor verification and formula-injection-safe CSV export.
+- **Cloudflare Worker Fleet Admin API & Security Module (`web/src/security.ts`, `migrations/0004_teams_and_audit_indexes.sql`)**: Atomic device-slot claim, domain-separated HMAC cookies, header-only admin auth, Fleet Admin batch issue/revoke/audit endpoints, and hardened `github-releases.ts`.
+
+### Fixed
+- **Live Chat Online/Offline Status**: Added active 5-second TCP liveness probing for open chat peers, live `_currentPeer` resolution on Windows, stale peer clearing on `stopDiscovery()`, clearer `Online`/`Offline` badges, and tightened `PeerRegistry` liveness (`probe_after: 4s`, `endpoint_ttl: 25s`).
+- **Chat & GroupChat Auto-Scroll**: Switched `ChatScreen` and `GroupChatScreen` (Windows & Android) to `ListView.builder(reverse: true)` so chats always open anchored at the latest message at the bottom.
+- **Intermittent File Transfer Failures**: Enabled `TCP_KEEPALIVE` (`10s`/`3s`) alongside `TCP_NODELAY`, added TLS handshake & control-write timeouts, transient connect retry, raised stall timeout to `35s`, moved `set_times` off Tokio workers via `spawn_blocking`, throttled Rust→Dart progress events to 150ms, preserved real receiver error variants, and adopted `.closr-<uuid>.part` staging with RAII drop cleanup.
+- **Android Wi-Fi & Background Drops**: Stopped treating `AppLifecycleState.inactive` (file picker / system dialogs) as backgrounded, guarded `BesideForegroundService` against Android 12+ background `startService` exceptions, acquired `WifiLock` during background listening, separated `lanCallback` vs `defaultCallback` network tracking in `MainActivity.kt`, and added LAN-only Wi-Fi `bindProcessToNetwork`.
+- **Security Hardening**: Gated test vendor key behind `cfg(test)` + opt-in feature, checked `u64` batch manifest arithmetic, bounded incremental frame allocation, `0o600` keystore DEK creation, root-only update-feed signature canonicalization, and safe 48h `.closr-<uuid>.part` orphan cleanup.
+
 All notable changes to **Beside** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

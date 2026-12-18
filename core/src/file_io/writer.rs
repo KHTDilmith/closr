@@ -11,23 +11,23 @@ pub struct PartFileWriter {
     file: Option<tokio::fs::File>,
     hasher: Sha256,
     bytes_written: u64,
+    cleanup: bool,
 }
 
 impl PartFileWriter {
     pub async fn create(
         dest_dir: &Path,
         sanitized_name: &str,
-        transfer_id: Uuid,
+        _transfer_id: Uuid,
     ) -> Result<Self, FileError> {
         tokio::fs::create_dir_all(dest_dir).await?;
 
-        let part_filename = format!("{}.{}.part", sanitized_name, transfer_id);
+        let part_filename = format!(".closr-{}.part", Uuid::new_v4());
         let part_path = dest_dir.join(&part_filename);
 
         let file = tokio::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&part_path)
             .await?;
 
@@ -38,6 +38,7 @@ impl PartFileWriter {
             file: Some(file),
             hasher: Sha256::new(),
             bytes_written: 0,
+            cleanup: true,
         })
     }
 
@@ -95,7 +96,9 @@ impl PartFileWriter {
         );
 
         // Atomically rename using create_new collision handling
-        finalize_part_file(&self.part_path, &self.dest_dir, &self.sanitized_name).await
+        let path = finalize_part_file(&self.part_path, &self.dest_dir, &self.sanitized_name).await?;
+        self.cleanup = false;
+        Ok(path)
     }
 
     pub async fn abort(&mut self) -> Result<(), FileError> {
@@ -103,17 +106,46 @@ impl PartFileWriter {
             drop(file);
         }
         if self.part_path.exists() {
-            let _ = tokio::fs::remove_file(&self.part_path).await;
+            tokio::fs::remove_file(&self.part_path).await?;
         }
+        self.cleanup = false;
         Ok(())
     }
 }
 
 impl Drop for PartFileWriter {
     fn drop(&mut self) {
-        if self.file.is_some() && self.part_path.exists() {
+        drop(self.file.take());
+        if self.cleanup {
             // Ensure no leftover partial files
             let _ = std::fs::remove_file(&self.part_path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_writers_do_not_share_staging_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let a = PartFileWriter::create(dir.path(), "demo", id).await.unwrap();
+        let b = PartFileWriter::create(dir.path(), "demo", id).await.unwrap();
+        assert_ne!(a.part_path, b.part_path);
+        drop(a);
+        assert!(b.part_path.exists());
+        drop(b);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_finalize_reclaims_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = PartFileWriter::create(dir.path(), "missing/leaf", Uuid::new_v4()).await.unwrap();
+        let hash = writer.current_hash();
+        assert!(writer.finalize(&hash).await.is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
 }

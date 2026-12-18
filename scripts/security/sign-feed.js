@@ -9,17 +9,17 @@
 const fs = require('fs');
 const crypto = require('crypto');
 
-function canonicalizeJson(obj) {
+function canonicalizeJson(obj, root = true) {
   if (obj === null || typeof obj !== 'object') {
     return obj;
   }
   if (Array.isArray(obj)) {
-    return obj.map(canonicalizeJson);
+    return obj.map((o) => canonicalizeJson(o, false));
   }
   const sorted = {};
   for (const key of Object.keys(obj).sort()) {
-    if (key === 'signature') continue; // Signature field excluded from signed payload
-    sorted[key] = canonicalizeJson(obj[key]);
+    if (root && key === 'signature') continue; // only the ROOT signature is excluded from the signed payload
+    sorted[key] = canonicalizeJson(obj[key], false);
   }
   return sorted;
 }

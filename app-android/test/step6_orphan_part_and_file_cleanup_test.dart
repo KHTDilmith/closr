@@ -22,6 +22,36 @@ void main() {
   });
 
   group('Step 6 Orphan .part Cleanup & Received File Disk Removal (Android)', () {
+    test('bulk removal preserves concurrent changes', () async {
+      final state = BesideState();
+      state.setPathsForTesting(configDir: tempDir.path, saveDirectory: tempSaveDir.path);
+      final file = File('${tempSaveDir.path}${Platform.pathSeparator}old.txt')..writeAsStringSync('old');
+      BesideHistoryItem entry(String id) => BesideHistoryItem(id: id, type: HistoryType.file,
+        isOutgoing: false, peerName: 'Peer', peerFingerprint: 'test', title: id,
+        filePath: file.path, timestamp: DateTime.now());
+      state.addHistoryItemForTesting(entry('old'));
+      final pending = state.clearHistory(deleteFilesFromDisk: true);
+      state.addHistoryItemForTesting(entry('new'));
+      await pending;
+      expect(state.history.map((item) => item.id), ['new']);
+    });
+
+    test('single removal preserves concurrent changes', () async {
+      final state = BesideState();
+      state.setPathsForTesting(configDir: tempDir.path, saveDirectory: tempSaveDir.path);
+      final file = File('${tempSaveDir.path}${Platform.pathSeparator}old.txt')..writeAsStringSync('old');
+      BesideHistoryItem entry(String id) => BesideHistoryItem(id: id, type: HistoryType.file,
+        isOutgoing: false, peerName: 'Peer', peerFingerprint: 'test', title: id,
+        filePath: file.path, timestamp: DateTime.now());
+      state.addHistoryItemForTesting(entry('old'));
+      final pending = state.deleteHistoryItem('old', deleteFileFromDisk: true);
+      final second = state.deleteHistoryItem('old');
+      state.addHistoryItemForTesting(entry('new'));
+      await second;
+      await pending;
+      expect(state.history.map((item) => item.id), ['new']);
+    });
+
     test('cleanOrphanPartFiles deletes .part files and preserves completed files', () async {
       final state = BesideState();
       state.setPathsForTesting(
@@ -30,10 +60,14 @@ void main() {
       );
 
       // Create an abandoned .part file and a completed file
-      final orphanPart = File('${tempSaveDir.path}\\video_sample.mp4.part');
+      final orphanPart = File('${tempSaveDir.path}${Platform.pathSeparator}.closr-abcd1234-1234-4321-8123-0123456789ab.part');
       orphanPart.writeAsStringSync('partial chunk bytes');
+      orphanPart.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 3)));
+      final unrelated = File('${tempSaveDir.path}${Platform.pathSeparator}personal.part')..writeAsStringSync('personal');
+      unrelated.setLastModifiedSync(orphanPart.lastModifiedSync());
+      final active = File('${tempSaveDir.path}${Platform.pathSeparator}.closr-abcd1234-1234-4321-8123-0123456789ac.part')..writeAsStringSync('active');
 
-      final completedFile = File('${tempSaveDir.path}\\document.pdf');
+      final completedFile = File('${tempSaveDir.path}${Platform.pathSeparator}document.pdf');
       completedFile.writeAsStringSync('complete pdf document bytes');
 
       expect(orphanPart.existsSync(), isTrue);
@@ -42,6 +76,8 @@ void main() {
       final cleanedCount = await state.cleanOrphanPartFiles();
 
       expect(cleanedCount, equals(1));
+      expect(unrelated.existsSync(), isTrue);
+      expect(active.existsSync(), isTrue);
       expect(orphanPart.existsSync(), isFalse);
       expect(completedFile.existsSync(), isTrue);
     });
@@ -53,7 +89,7 @@ void main() {
         saveDirectory: tempSaveDir.path,
       );
 
-      final receivedFile = File('${tempSaveDir.path}\\received_photo.jpg');
+      final receivedFile = File('${tempSaveDir.path}${Platform.pathSeparator}received_photo.jpg');
       receivedFile.writeAsStringSync('jpeg photo bytes');
 
       final item = BesideHistoryItem(
@@ -85,7 +121,7 @@ void main() {
         saveDirectory: tempSaveDir.path,
       );
 
-      final receivedFile = File('${tempSaveDir.path}\\keep_photo.jpg');
+      final receivedFile = File('${tempSaveDir.path}${Platform.pathSeparator}keep_photo.jpg');
       receivedFile.writeAsStringSync('jpeg photo bytes to keep');
 
       final item = BesideHistoryItem(
@@ -114,7 +150,7 @@ void main() {
         saveDirectory: tempSaveDir.path,
       );
 
-      final originalSentFile = File('${tempSaveDir.path}\\my_original_presentation.pptx');
+      final originalSentFile = File('${tempSaveDir.path}${Platform.pathSeparator}my_original_presentation.pptx');
       originalSentFile.writeAsStringSync('my original private presentation');
 
       final item = BesideHistoryItem(
@@ -143,9 +179,9 @@ void main() {
         saveDirectory: tempSaveDir.path,
       );
 
-      final rxFile1 = File('${tempSaveDir.path}\\rx_1.txt')..writeAsStringSync('rx1');
-      final rxFile2 = File('${tempSaveDir.path}\\rx_2.txt')..writeAsStringSync('rx2');
-      final txFile = File('${tempSaveDir.path}\\tx_local.txt')..writeAsStringSync('tx');
+      final rxFile1 = File('${tempSaveDir.path}${Platform.pathSeparator}rx_1.txt')..writeAsStringSync('rx1');
+      final rxFile2 = File('${tempSaveDir.path}${Platform.pathSeparator}rx_2.txt')..writeAsStringSync('rx2');
+      final txFile = File('${tempSaveDir.path}${Platform.pathSeparator}tx_local.txt')..writeAsStringSync('tx');
 
       state.addHistoryItemForTesting(BesideHistoryItem(
         id: 'rx_1',

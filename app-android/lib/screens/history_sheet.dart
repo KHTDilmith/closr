@@ -1,3 +1,5 @@
+import '../widgets/activity_tools.dart';
+import '../models/activity_review.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -38,9 +40,18 @@ class HistorySheet extends StatefulWidget {
 
 class _HistorySheetState extends State<HistorySheet>
     with SingleTickerProviderStateMixin {
+  final _search = TextEditingController();
+  ActivityView _view = ActivityView.all;
+
+  Widget _tools(List<BesideHistoryItem> rows) => ActivityTools(
+    search: _search, view: _view, rows: rows,
+    onSearch: () => setState(() {}),
+    onFilter: (value) => setState(() => _view = value),
+  );
+
   late TabController _tabController;
   final Set<String> _expandedItems = {};
-  final Map<String, List<FileSystemEntity>> _scannedFolders = {};
+  final Map<String, Future<List<FileSystemEntity>>> _scannedFolders = {};
 
   @override
   void initState() {
@@ -50,6 +61,7 @@ class _HistorySheetState extends State<HistorySheet>
 
   @override
   void dispose() {
+    _search.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -417,18 +429,11 @@ class _HistorySheetState extends State<HistorySheet>
     }
   }
 
-  List<FileSystemEntity> _getFolderContents(String dirPath) {
-    if (_scannedFolders.containsKey(dirPath)) {
-      return _scannedFolders[dirPath]!;
-    }
-    final dir = Directory(dirPath);
-    if (!dir.existsSync()) return [];
+  Future<List<FileSystemEntity>> _getFolderContents(String path) async {
     try {
-      final list = dir.listSync(recursive: false, followLinks: false);
-      _scannedFolders[dirPath] = list;
-      return list;
-    } catch (_) {
-      return [];
+      return await Directory(path).list(followLinks: false).toList();
+    } on FileSystemException {
+      return const [];
     }
   }
 
@@ -441,19 +446,23 @@ class _HistorySheetState extends State<HistorySheet>
     return AnimatedBuilder(
       animation: widget.state,
       builder: (context, _) {
-        final allItems = widget.state.history;
-        final folderItems = widget.state.folderHistory;
-        final fileItems = allItems
-            .where((i) => i.isFileTransfer && !i.isDirectoryOrBatch)
-            .toList();
-        final textItems = widget.state.textHistory;
+        final history = widget.state.history;
+        final allItems = review(history, _search.text, _view, DateTime.now());
+        final folderItems = <BesideHistoryItem>[];
+        final fileItems = <BesideHistoryItem>[];
+        final textItems = <BesideHistoryItem>[];
+        for (final item in allItems) {
+          (item.isTextMessage ? textItems : item.isDirectoryOrBatch ? folderItems : fileItems).add(item);
+        }
+
 
         if (widget.isInline) {
           return Container(
             color: BesideColors.canvas,
             child: Column(
               children: [
-                _buildHeader(allItems.length, showCloseButton: false),
+                _buildHeader(history.length, showCloseButton: false),
+                _tools(allItems),
                 _buildFilterTabs(
                   allCount: allItems.length,
                   fileCount: fileItems.length,
@@ -467,7 +476,7 @@ class _HistorySheetState extends State<HistorySheet>
                     children: [
                       _buildHistoryList(
                         allItems,
-                        'No activity yet',
+                        history.isEmpty ? 'No activity yet' : 'No matches',
                         'Transferred files, folders, and messages will appear here.',
                       ),
                       _buildHistoryList(
@@ -535,7 +544,8 @@ class _HistorySheetState extends State<HistorySheet>
                       ),
                     ),
                   ),
-                  _buildHeader(allItems.length, showCloseButton: true),
+                  _buildHeader(history.length, showCloseButton: true),
+                  _tools(allItems),
                   _buildFilterTabs(
                     allCount: allItems.length,
                     fileCount: fileItems.length,
@@ -549,7 +559,7 @@ class _HistorySheetState extends State<HistorySheet>
                       children: [
                         _buildHistoryList(
                           allItems,
-                          'No activity yet',
+                          history.isEmpty ? 'No activity yet' : 'No matches',
                           'Transferred files, folders, and messages will appear here.',
                         ),
                         _buildHistoryList(
@@ -1291,10 +1301,20 @@ class _HistorySheetState extends State<HistorySheet>
 
   Widget _buildFolderBlock(BesideHistoryItem item, bool isExpanded) {
     final hasPath = item.filePath != null && item.filePath!.isNotEmpty;
-    final folderExists = hasPath && Directory(item.filePath!).existsSync();
-    final nestedFiles = hasPath && folderExists
-        ? _getFolderContents(item.filePath!)
-        : <FileSystemEntity>[];
+    if (!hasPath || !isExpanded) {
+      return _folderView(item, isExpanded, hasPath, const []);
+    }
+    return FutureBuilder<List<FileSystemEntity>>(
+      key: ValueKey(item.filePath),
+      future: _scannedFolders.putIfAbsent(item.filePath!, () => _getFolderContents(item.filePath!)),
+      builder: (_, snapshot) => Column(children: [
+        if (snapshot.connectionState == ConnectionState.waiting) const Text('Checking local folder…'),
+        _folderView(item, true, true, snapshot.data ?? const []),
+      ]),
+    );
+  }
+
+  Widget _folderView(BesideHistoryItem item, bool isExpanded, bool hasPath, List<FileSystemEntity> nestedFiles) {
     final fileCount = nestedFiles.isNotEmpty
         ? nestedFiles.length
         : (item.fileList.isNotEmpty ? item.fileList.length : 1);
@@ -1310,6 +1330,7 @@ class _HistorySheetState extends State<HistorySheet>
             setState(() {
               if (isExpanded) {
                 _expandedItems.remove(item.id);
+                _scannedFolders.remove(item.filePath);
               } else {
                 _expandedItems.add(item.id);
               }

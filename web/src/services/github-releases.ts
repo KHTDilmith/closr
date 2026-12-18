@@ -52,7 +52,7 @@ let memoryCache: {
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 export function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 B';
+  if (!Number.isFinite(bytes) || bytes < 1) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const val = (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2);
@@ -233,28 +233,17 @@ export function sanitizeMarkdown(md: string): string {
  * Parse SHA-256 digests from a release body or accompanying sums.
  */
 export function extractSha256ForAsset(assetName: string, bodyText: string, sha256SumsText?: string): string {
-  if (sha256SumsText) {
-    for (const line of sha256SumsText.split('\n')) {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length >= 2) {
-        const hash = parts[0];
-        const fn = parts[1].replace(/^\*/, '');
-        if (fn.toLowerCase() === assetName.toLowerCase() && /^[a-fA-F0-9]{64}$/.test(hash)) {
-          return hash.toLowerCase();
-        }
-      }
+  const target = assetName.toLowerCase();
+  for (const source of [sha256SumsText, bodyText]) {
+    if (!source) continue;
+    for (const row of source.split('\n')) {
+      const line = row.trim();
+      const first = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line);
+      if (first && first[2].toLowerCase() === target) return first[1].toLowerCase();
+      const last = /^(.+?):\s*([a-f0-9]{64})$/i.exec(line);
+      if (last && last[1].toLowerCase() === target) return last[2].toLowerCase();
     }
   }
-
-  // Check body for `hash  filename` or `filename: hash`
-  const regex = new RegExp(`([a-fA-F0-9]{64})\\s+${assetName.replace('.', '\\.')}`, 'i');
-  const m1 = bodyText.match(regex);
-  if (m1) return m1[1].toLowerCase();
-
-  const regex2 = new RegExp(`${assetName.replace('.', '\\.')}[^a-fA-F0-9]*([a-fA-F0-9]{64})`, 'i');
-  const m2 = bodyText.match(regex2);
-  if (m2) return m2[1].toLowerCase();
-
   return 'Checksum not published';
 }
 
@@ -352,16 +341,17 @@ export async function fetchReleasesFromGitHub(
     headers['Authorization'] = `Bearer ${githubToken.trim()}`;
   }
 
-  if (memoryCache && memoryCache.repo === repo && memoryCache.etag) {
-    headers['If-None-Match'] = memoryCache.etag;
+  const snapshot = memoryCache?.repo === repo ? memoryCache : null;
+  if (snapshot?.etag) {
+    headers['If-None-Match'] = snapshot.etag;
   }
 
   try {
-    const res = await fetch(url, { headers });
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
 
-    if (res.status === 304 && memoryCache) {
-      memoryCache.fetchedAt = now;
-      const list = memoryCache.data;
+    if (res.status === 304 && snapshot) {
+      snapshot.fetchedAt = now;
+      const list = snapshot.data;
       const latest = list.find(r => !r.isPrerelease) ?? list[0];
       return { releases: list, latest, fromCache: true, sourceRepo: repo };
     }
@@ -386,7 +376,11 @@ export async function fetchReleasesFromGitHub(
     }
 
     // Exclude drafts
-    const validRaw = rawList.filter(r => !r.draft);
+    const validRaw = rawList.filter(r => r && !r.draft && typeof r.tag_name === 'string' && /^[A-Za-z0-9._+-]+$/.test(r.tag_name) && /\d+\.\d+\.\d+/.test(r.tag_name));
+    if (!validRaw.length) {
+      const fallback = getStaticFallbackRelease(CURRENT_RELEASE);
+      return { releases: [fallback], latest: fallback, fromCache: false, sourceRepo: repo };
+    }
 
     // Normalize
     const normalized: NormalizedRelease[] = [];
@@ -396,7 +390,7 @@ export async function fetchReleasesFromGitHub(
       const tag = String(item.tag_name || '');
       const version = cleanVersion(tag);
       const isPrerelease = Boolean(item.prerelease);
-      const htmlUrl = String(item.html_url || `https://github.com/${repo}/releases/tag/${tag}`);
+      const htmlUrl = `https://github.com/${repo}/releases/tag/${tag}`;
       const bodyMarkdown = String(item.body || '');
       const bodyHtml = sanitizeMarkdown(bodyMarkdown);
 
@@ -415,6 +409,7 @@ export async function fetchReleasesFromGitHub(
       if (Array.isArray(item.assets)) {
         for (const rawAsset of item.assets) {
           const fn = String(rawAsset.name || '');
+          if (!fn || /[<>"'\\/\x00-\x1f]/.test(fn)) continue;
           const kind = classifyAsset(fn);
           const sizeBytes = Number(rawAsset.size || 0);
           const count = Number(rawAsset.download_count || 0);
@@ -422,7 +417,7 @@ export async function fetchReleasesFromGitHub(
 
           // Check digest from GitHub API (rawAsset.digest e.g. sha256:...)
           let digest = '';
-          if (typeof rawAsset.digest === 'string' && rawAsset.digest.startsWith('sha256:')) {
+          if (typeof rawAsset.digest === 'string' && /^sha256:[0-9a-f]{64}$/i.test(rawAsset.digest)) {
             digest = rawAsset.digest.replace(/^sha256:/i, '').toLowerCase();
           } else {
             digest = extractSha256ForAsset(fn, bodyMarkdown, sha256SumsText);
@@ -439,46 +434,17 @@ export async function fetchReleasesFromGitHub(
             sizeHuman: formatBytes(sizeBytes),
             downloadCount: count,
             sha256: digest,
-            downloadPath: `/download/${pSlug}/${version}`,
+            downloadPath: kind === 'other' ? `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fn)}` : `/download/${pSlug}/${version}`,
             browserDownloadUrl: bUrl,
           });
         }
-      }
-
-      // If Android APK or Windows Setup was not in this release's assets (e.g. platform-split repo),
-      // merge baseline asset info from CURRENT_RELEASE so users can always download both platforms seamlessly
-      const hasWin = assets.some(a => a.platform === 'windows-setup');
-      const hasAnd = assets.some(a => a.platform === 'android-apk');
-      if (!hasWin) {
-        assets.push({
-          platform: 'windows-setup',
-          name: CURRENT_RELEASE.artifacts.windowsInstaller.filename,
-          sizeBytes: CURRENT_RELEASE.artifacts.windowsInstaller.sizeBytes,
-          sizeHuman: CURRENT_RELEASE.artifacts.windowsInstaller.sizeDisplay,
-          downloadCount: 0,
-          sha256: CURRENT_RELEASE.artifacts.windowsInstaller.sha256,
-          downloadPath: `/download/windows/${version}`,
-          browserDownloadUrl: `https://github.com/${CONFIG.windowsSupportRepoUrl.replace('https://github.com/', '')}/releases/download/windows-v${version}/${CURRENT_RELEASE.artifacts.windowsInstaller.filename}`,
-        });
-      }
-      if (!hasAnd) {
-        assets.push({
-          platform: 'android-apk',
-          name: CURRENT_RELEASE.artifacts.androidApk.filename,
-          sizeBytes: CURRENT_RELEASE.artifacts.androidApk.sizeBytes,
-          sizeHuman: CURRENT_RELEASE.artifacts.androidApk.sizeDisplay,
-          downloadCount: 0,
-          sha256: CURRENT_RELEASE.artifacts.androidApk.sha256,
-          downloadPath: `/download/android/${version}`,
-          browserDownloadUrl: `https://github.com/${CONFIG.androidSupportRepoUrl.replace('https://github.com/', '')}/releases/download/android-v${version}/${CURRENT_RELEASE.artifacts.androidApk.filename}`,
-        });
       }
 
       normalized.push({
         tag,
         version,
         name: String(item.name || `Beside ${tag}`),
-        publishedAt: String(item.published_at || new Date().toISOString()),
+        publishedAt: new Date(Date.parse(item.published_at) || now).toISOString(),
         isPrerelease,
         isLatest: false, // will mark after sorting
         htmlUrl,

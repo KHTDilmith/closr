@@ -2,7 +2,7 @@ use beside_core::identity::{load_or_generate_device_identity, TrustStore};
 use beside_core::protocol::messages::{ControlMessage, ManifestEntry, TransferDecision};
 use beside_core::transfer::pairing::{compute_ekm_context, run_pairing_session, PairingResult};
 use beside_core::transfer::rate_limit::PairingWindow;
-use beside_core::transfer::receiver::{receive_transfer, TransferReceived};
+use beside_core::transfer::receiver::TransferReceived;
 use beside_core::transfer::sender::{send_batch_with_throughput_monitor, send_text, BatchSendItem};
 use beside_core::transfer::throughput::{ThroughputFloorConfig, TransferProgressEvent};
 use beside_core::transport::pairing_tls::{
@@ -139,6 +139,43 @@ enum Commands {
     },
     /// Show the local Beside Free / Beside Pro license status for --config-dir
     LicenseStatus,
+    /// [Team] Generate an Ed25519 admin keypair used to sign organisation transfer policies
+    GenerateAdminKeypair,
+    /// [Team] Sign a transfer policy JSON file with the organisation admin seed
+    PolicySign {
+        /// Policy JSON (see docs/TEAM_MODE.md)
+        #[arg(long)]
+        policy_file: PathBuf,
+        /// 64-char hex admin seed (or set CLOSR_ADMIN_SEED_HEX)
+        #[arg(long)]
+        admin_seed_hex: Option<String>,
+        /// Output path for managed_policy.json
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// [Team] Show whether this device is managed and which policy is active
+    PolicyShow,
+    /// [Team] Verify the tamper-evident audit log hash chain
+    AuditVerify {
+        #[arg(long)]
+        log: Option<PathBuf>,
+        /// Optional anchor "<seq>:<hash>" saved earlier to detect truncation
+        #[arg(long)]
+        anchor: Option<String>,
+    },
+    /// [Team] Export the (verified) audit log as CSV
+    AuditExport {
+        #[arg(long)]
+        log: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// [Personal] Preview where Smart Inbox would file a received file
+    InboxPreview {
+        file_name: String,
+        #[arg(long, default_value = "My Phone")]
+        peer: String,
+    },
 }
 
 fn get_device_name(config_dir: &Path, default: &str) -> String {
@@ -711,55 +748,152 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             };
 
                         println!("[{}] Paired device connected for transfer.", remote_addr);
-                        let approve_text = |_id, size: u64, preview: &str| {
-                            println!("\n================ INCOMING TEXT TRANSFER ================");
-                            println!("Size:    {} bytes", size);
-                            println!("Preview: {}", preview);
-                            println!("========================================================");
-                            if prompt_confirm("Accept incoming text?", insecure_test_auto_confirm) {
-                                TransferDecision::Accept
-                            } else {
-                                TransferDecision::Decline
+                        // ---- Team policy + audit (no-ops on personal / unmanaged devices) ----
+                        let config_dir_for_policy = store_path_clone
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        let policy = beside_core::policy::load_managed_policy(&config_dir_for_policy);
+                        let audit = if policy.is_managed() {
+                            beside_core::audit::AuditLog::open(&config_dir_for_policy.join("audit.jsonl"))
+                                .map_err(|e| eprintln!("[audit] disabled: {}", e))
+                                .ok()
+                                .map(Arc::new)
+                        } else {
+                            None
+                        };
+                        let remote_fp = tls_stream
+                            .get_ref()
+                            .1
+                            .peer_certificates()
+                            .and_then(|c| c.first())
+                            .and_then(|c| beside_core::crypto::fingerprint::extract_spki_der(c.as_ref()).ok())
+                            .map(beside_core::crypto::fingerprint::compute_spki_fingerprint)
+                            .unwrap_or_default();
+                        let log_event = {
+                            let audit = audit.clone();
+                            let fp = remote_fp.clone();
+                            move |kind: &str, detail: &str, outcome: &str| {
+                                if let Some(a) = &audit {
+                                    let _ = a.append(kind, Some(&fp), None, detail, outcome);
+                                }
+                            }
+                        };
+                        let now = beside_core::policy::now_unix_secs();
+
+                        // Prompts block on stdin, so run them via block_in_place to keep the async
+                        // runtime (and other peers' transfers) responsive while the user decides.
+                        let approve_text = {
+                            let (policy, fp, log) = (policy.clone(), remote_fp.clone(), log_event.clone());
+                            move |_id, size: u64, preview: &str| {
+                                if let Err(v) = policy.evaluate_text(&fp, size as usize, now) {
+                                    println!("\n>>> Text REJECTED by organisation policy: {}", v);
+                                    log("text_rejected", &v.to_string(), "denied_by_policy");
+                                    return TransferDecision::Decline;
+                                }
+                                println!("\n================ INCOMING TEXT TRANSFER ================");
+                                println!("Size:    {} bytes", size);
+                                println!("Preview: {}", preview);
+                                println!("========================================================");
+                                let ok = tokio::task::block_in_place(|| {
+                                    prompt_confirm("Accept incoming text?", insecure_test_auto_confirm)
+                                });
+                                log("text_offer", &format!("{} bytes", size), if ok { "accepted" } else { "declined" });
+                                if ok { TransferDecision::Accept } else { TransferDecision::Decline }
                             }
                         };
 
-                        let approve_file = |_id, name: &str, size: u64| {
-                            println!("\n================ INCOMING FILE TRANSFER ================");
-                            println!("File:    {}", name);
-                            println!(
-                                "Size:    {} bytes ({:.2} MB)",
-                                size,
-                                size as f64 / (1024.0 * 1024.0)
-                            );
-                            println!("========================================================");
-                            if prompt_confirm("Accept incoming file?", insecure_test_auto_confirm) {
-                                TransferDecision::Accept
-                            } else {
-                                TransferDecision::Decline
+                        let approve_file = {
+                            let (policy, fp, log) = (policy.clone(), remote_fp.clone(), log_event.clone());
+                            move |_id, name: &str, size: u64| {
+                                if let Err(v) = policy.evaluate_file(&fp, name, size, now) {
+                                    println!("\n>>> File REJECTED by organisation policy: {}", v);
+                                    log("file_rejected", &format!("{} ({} bytes): {}", name, size, v), "denied_by_policy");
+                                    return TransferDecision::Decline;
+                                }
+                                println!("\n================ INCOMING FILE TRANSFER ================");
+                                println!("File:    {}", name);
+                                println!("Size:    {} bytes ({:.2} MB)", size, size as f64 / (1024.0 * 1024.0));
+                                println!("========================================================");
+                                let ok = tokio::task::block_in_place(|| {
+                                    prompt_confirm("Accept incoming file?", insecure_test_auto_confirm)
+                                });
+                                log("file_offer", &format!("{} ({} bytes)", name, size), if ok { "accepted" } else { "declined" });
+                                if ok { TransferDecision::Accept } else { TransferDecision::Decline }
                             }
                         };
 
-                        // 1 TB placeholder for available storage check
+                        let approve_batch = {
+                            let (policy, fp, log) = (policy.clone(), remote_fp.clone(), log_event.clone());
+                            move |_id, count: u32, total: u64, manifest: &[beside_core::protocol::messages::ManifestEntry]| {
+                                let entries: Vec<(String, u64)> =
+                                    manifest.iter().map(|m| (m.relpath.clone(), m.size)).collect();
+                                if let Err(v) = policy.evaluate_batch(&fp, &entries, now) {
+                                    println!("\n>>> Batch REJECTED by organisation policy: {}", v);
+                                    log("batch_rejected", &format!("{} files, {} bytes: {}", count, total, v), "denied_by_policy");
+                                    return TransferDecision::Decline;
+                                }
+                                println!("\n================ INCOMING BATCH TRANSFER ================");
+                                println!("Files:   {}", count);
+                                println!("Size:    {} bytes ({:.2} MB)", total, total as f64 / (1024.0 * 1024.0));
+                                for m in manifest.iter().take(10) {
+                                    println!("  - {} ({} bytes)", m.relpath, m.size);
+                                }
+                                if manifest.len() > 10 {
+                                    println!("  ... and {} more", manifest.len() - 10);
+                                }
+                                println!("=========================================================");
+                                let ok = tokio::task::block_in_place(|| {
+                                    prompt_confirm("Accept incoming batch?", insecure_test_auto_confirm)
+                                });
+                                log("batch_offer", &format!("{} files, {} bytes", count, total), if ok { "accepted" } else { "declined" });
+                                if ok { TransferDecision::Accept } else { TransferDecision::Decline }
+                            }
+                        };
+
                         let available_storage =
                             beside_core::file_io::query_available_disk_space(&save_dir_clone);
-                        match receive_transfer(
+                        let inbox = beside_core::smart_inbox::SmartInboxConfig::load(&config_dir_for_policy);
+                        match beside_core::transfer::receiver::receive_transfer_with_batch_approval(
                             &mut tls_stream,
                             &save_dir_clone,
                             available_storage,
                             approve_text,
                             approve_file,
+                            approve_batch,
+                            None,
+                            Duration::from_secs(beside_core::STALLED_STREAM_TIMEOUT_SECS),
+                            None,
+                            None,
                         )
                         .await
                         {
                             Ok(TransferReceived::Text(text)) => {
+                                log_event("text_received", &format!("{} bytes", text.len()), "success");
                                 println!("\n--- RECEIVED TEXT ---");
                                 println!("{}", text);
                                 println!("---------------------");
                             }
                             Ok(TransferReceived::File(saved_path)) => {
+                                let saved_path = match inbox
+                                    .organize(&save_dir_clone, &saved_path, "", now)
+                                    .await
+                                {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        eprintln!("[smart-inbox] left file in place: {}", e);
+                                        saved_path
+                                    }
+                                };
+                                log_event("file_received", &saved_path.display().to_string(), "success");
                                 println!("\n>>> FILE SAVED: {}", saved_path.display());
                             }
                             Ok(TransferReceived::Batch(batch_res)) => {
+                                log_event(
+                                    "batch_received",
+                                    &format!("{}/{} files", batch_res.succeeded_files, batch_res.total_files),
+                                    if batch_res.failed_files.is_empty() { "success" } else { "partial" },
+                                );
                                 println!(
                                     "\n>>> BATCH TRANSFER COMPLETED: {}/{} files succeeded",
                                     batch_res.succeeded_files, batch_res.total_files
@@ -775,6 +909,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 println!("\n>>> Transfer was declined.");
                             }
                             Err(e) => {
+                                log_event("transfer_error", &e.to_string(), "failed");
                                 eprintln!("\n>>> Transfer error: {}", e);
                             }
                         }
@@ -1341,6 +1476,77 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 println!("{}", json);
             }
+        }
+
+        Commands::GenerateAdminKeypair => {
+            let (priv_hex, pub_hex, _) = beside_core::identity::license::generate_vendor_keypair()?;
+            println!("Closr organisation ADMIN keypair");
+            println!("  Private seed (KEEP OFFLINE, never ship to devices): {}", priv_hex);
+            println!("  Public key  (install as admin_pubkey.hex on devices): {}", pub_hex);
+        }
+
+        Commands::PolicySign { policy_file, admin_seed_hex, out } => {
+            let seed = admin_seed_hex
+                .or_else(|| std::env::var("CLOSR_ADMIN_SEED_HEX").ok())
+                .ok_or("Provide --admin-seed-hex or set CLOSR_ADMIN_SEED_HEX")?;
+            let policy: beside_core::policy::TransferPolicy =
+                serde_json::from_str(&std::fs::read_to_string(&policy_file)?)?;
+            let signed = beside_core::policy::sign_policy(&seed, &policy)?;
+            std::fs::write(&out, serde_json::to_string_pretty(&signed)?)?;
+            println!("Signed policy '{}' (serial {}) -> {}", policy.org_name, policy.serial, out.display());
+        }
+
+        Commands::PolicyShow => match beside_core::policy::load_managed_policy(&cli.config_dir) {
+            beside_core::policy::PolicyStatus::Unmanaged => {
+                println!("Personal device: no organisation policy is enforced.");
+            }
+            beside_core::policy::PolicyStatus::Managed(p) => {
+                println!("Managed by '{}' (policy serial {})", p.org_name, p.serial);
+                println!("{}", serde_json::to_string_pretty(&p)?);
+            }
+            beside_core::policy::PolicyStatus::Locked(why) => {
+                println!("LOCKED - incoming transfers refused: {}", why);
+            }
+        },
+
+        Commands::AuditVerify { log, anchor } => {
+            let path = log.unwrap_or_else(|| cli.config_dir.join("audit.jsonl"));
+            let result = match anchor {
+                Some(a) => {
+                    let (seq, hash) = a.split_once(':').ok_or("--anchor must look like <seq>:<hash>")?;
+                    beside_core::audit::verify_with_anchor(&path, seq.parse()?, hash)
+                }
+                None => beside_core::audit::verify(&path),
+            };
+            match result {
+                Ok(r) => println!("OK: {} entries, head seq {}, head hash {}", r.entries, r.head_seq, r.head_hash),
+                Err(t) => {
+                    eprintln!("TAMPERED: {}", t);
+                    std::process::exit(2);
+                }
+            }
+        }
+
+        Commands::AuditExport { log, out } => {
+            let path = log.unwrap_or_else(|| cli.config_dir.join("audit.jsonl"));
+            let csv = beside_core::audit::export_csv(&path)?;
+            match out {
+                Some(o) => {
+                    std::fs::write(&o, csv)?;
+                    println!("Exported verified audit log to {}", o.display());
+                }
+                None => print!("{}", csv),
+            }
+        }
+
+        Commands::InboxPreview { file_name, peer } => {
+            let mut cfg = beside_core::smart_inbox::SmartInboxConfig::load(&cli.config_dir);
+            if !cfg.enabled {
+                println!("Smart Inbox is OFF (create smart_inbox.json with {{\"enabled\":true}}). Preview with defaults:");
+                cfg.enabled = true;
+            }
+            let dir = cfg.destination_dir(Path::new("Downloads/Closr"), &file_name, &peer, beside_core::policy::now_unix_secs());
+            println!("{}", dir.join(&file_name).display());
         }
 
         Commands::LicenseStatus => {

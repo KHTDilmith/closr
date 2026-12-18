@@ -15,6 +15,23 @@
  */
 
 import { CURRENT_RELEASE } from './release';
+import {
+  ADMIN_LICENSE_SOURCES,
+  bytesToHex,
+  checkRateLimit,
+  constantTimeEqual,
+  createPortalSessionCookie,
+  csvEscape,
+  getClientIp,
+  hexToBytes,
+  isValidEmail,
+  maskFingerprint,
+  normalizeDeviceName,
+  normalizeDeviceType,
+  normalizeLicenseKey,
+  parseMaxDevices,
+  verifyPortalSessionCookie,
+} from './security';
 import { fetchReleasesFromGitHub, generateAtomFeed, NormalizedRelease } from './services/github-releases';
 import { renderReleasesPage } from './templates/releases';
 import { renderSourceForgeChooserPage } from './templates/sourceforge';
@@ -66,6 +83,7 @@ interface LicenseRow {
   last_gumroad_verified_at?: number | null;
   reclaim_count?: number;
   reclaim_window_start?: number | null;
+  organization?: string | null;
 }
 
 interface DeviceActivationRow {
@@ -228,43 +246,14 @@ async function proxyReleaseFeed(
   }
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const aBytes = enc.encode(a);
-  const bBytes = enc.encode(b);
-  if (aBytes.length !== bBytes.length) {
-    return false;
-  }
-  let diff = 0;
-  for (let i = 0; i < aBytes.length; i++) {
-    diff |= aBytes[i] ^ bBytes[i];
-  }
-  return diff === 0;
-}
 
-function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.trim().toLowerCase();
-  if (clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) {
-    throw new Error('Invalid hex string');
-  }
-  const out = new Uint8Array(clean.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(clean.substring(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
 
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
 
 /**
  * Wraps a 32-byte raw Ed25519 private key seed into RFC 8410 PKCS#8 v1 DER
  * so WebCrypto `crypto.subtle.importKey('pkcs8', ...)` can import it directly.
  */
-function wrapEd25519SeedToPkcs8(seed32: Uint8Array): Uint8Array {
+function wrapEd25519SeedToPkcs8(seed32: Uint8Array): Uint8Array<ArrayBuffer> {
   if (seed32.length !== 32) {
     throw new Error('Ed25519 seed must be 32 bytes');
   }
@@ -311,25 +300,8 @@ async function signProLicenseCert(
   };
 }
 
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
-function checkRateLimit(key: string, limit: number, windowMs = 60000): boolean {
-  const now = Date.now();
-  const entry = rateLimitMap.get(key);
-  if (!entry || entry.resetAt < now) {
-    rateLimitMap.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  entry.count++;
-  if (entry.count > limit) {
-    return false;
-  }
-  return true;
-}
 
-function getClientIp(request: Request): string {
-  return request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || '127.0.0.1';
-}
 
 async function hashIp(ip: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
@@ -358,62 +330,7 @@ async function logAuditEvent(
   }
 }
 
-async function createPortalSessionCookie(licenseKey: string, secretSeedHex: string): Promise<string> {
-  const exp = Math.floor(Date.now() / 1000) + (30 * 60); // 30 minutes
-  const payload = JSON.stringify({ key: licenseKey, exp });
-  const payloadB64 = btoa(payload).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const keyBytes = hexToBytes(secretSeedHex);
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    keyBytes,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sigBuf = await crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(payloadB64));
-  const sigB64 = btoa(String.fromCharCode(...new Uint8Array(sigBuf)))
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const token = `${payloadB64}.${sigB64}`;
-  return `beside_portal_session=${token}; Path=/; Max-Age=1800; HttpOnly; Secure; SameSite=Strict`;
-}
 
-async function verifyPortalSessionCookie(request: Request, secretSeedHex: string): Promise<string | null> {
-  const cookieHeader = request.headers.get('Cookie') || '';
-  const match = cookieHeader.match(/beside_portal_session=([^;]+)/);
-  if (!match) return null;
-  const token = match[1].trim();
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [payloadB64, sigB64] = parts;
-  try {
-    const keyBytes = hexToBytes(secretSeedHex);
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw',
-      keyBytes,
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
-    const sigStr = atob(sigB64.replace(/-/g, '+').replace(/_/g, '/'));
-    const sigBytes = new Uint8Array(sigStr.length);
-    for (let i = 0; i < sigStr.length; i++) sigBytes[i] = sigStr.charCodeAt(i);
-    const isValid = await crypto.subtle.verify(
-      'HMAC',
-      cryptoKey,
-      sigBytes,
-      new TextEncoder().encode(payloadB64),
-    );
-    if (!isValid) return null;
-
-    const payloadJson = atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'));
-    const parsed = JSON.parse(payloadJson) as { key: string; exp: number };
-    const now = Math.floor(Date.now() / 1000);
-    if (!parsed.key || parsed.exp < now) return null;
-    return parsed.key;
-  } catch (_) {
-    return null;
-  }
-}
 
 interface GumroadVerificationResult {
   valid: boolean;
@@ -1090,10 +1007,10 @@ export default {
           device_type?: string;
         };
 
-        const licenseKey = (body.license_key ?? '').trim();
-        const deviceFingerprint = (body.device_fingerprint ?? '').trim().toLowerCase();
-        const deviceName = (body.device_name ?? 'Beside Device').trim().slice(0, 64);
-        const deviceType = (body.device_type ?? 'desktop').trim().toLowerCase().slice(0, 16);
+        const licenseKey = normalizeLicenseKey(body.license_key);
+        const deviceFingerprint = String(body.device_fingerprint ?? '').trim().toLowerCase();
+        const deviceName = normalizeDeviceName(body.device_name);
+        const deviceType = normalizeDeviceType(body.device_type);
 
         if (!licenseKey) {
           return jsonResponse({ error: 'Missing license_key.' }, 400);
@@ -1213,28 +1130,24 @@ export default {
 
             await logAuditEvent(env, licenseKey, 'reclaim_replace', deviceFingerprint, deviceName, clientIp);
           } else {
-            const countRow = await env.DB.prepare(
-              'SELECT COUNT(*) as cnt FROM device_activations WHERE license_key = ?1',
+            // Atomic slot claim: the limit check and the INSERT are a single statement, so two
+            // concurrent activations can no longer both pass a stale COUNT(*) and exceed max_devices.
+            const inserted = await env.DB.prepare(
+              `INSERT INTO device_activations (license_key, device_fingerprint, device_name, device_type, activated_at, last_seen_at)
+               SELECT ?1, ?2, ?3, ?4, ?5, ?6
+               WHERE (SELECT COUNT(*) FROM device_activations WHERE license_key = ?1) < ?7`,
             )
-              .bind(licenseKey)
-              .first<{ cnt: number }>();
-            const currentCount = countRow?.cnt ?? 0;
+              .bind(licenseKey, deviceFingerprint, deviceName, deviceType, now, now, license.max_devices)
+              .run();
 
-            if (currentCount >= license.max_devices) {
+            if (!inserted.meta?.changes) {
               return jsonResponse(
                 {
-                  error: `Activation limit reached (${currentCount}/${license.max_devices} devices in use). Please deactivate an existing device to free up a slot.`,
+                  error: `Activation limit reached (${license.max_devices}/${license.max_devices} devices in use). Please deactivate an existing device to free up a slot.`,
                 },
                 403,
               );
             }
-
-            await env.DB.prepare(
-              `INSERT INTO device_activations (license_key, device_fingerprint, device_name, device_type, activated_at, last_seen_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
-            )
-              .bind(licenseKey, deviceFingerprint, deviceName, deviceType, now, now)
-              .run();
 
             await logAuditEvent(env, licenseKey, 'activate_new', deviceFingerprint, deviceName, clientIp);
           }
@@ -1294,8 +1207,8 @@ export default {
           device_fingerprint?: string;
         };
 
-        const licenseKey = (body.license_key ?? '').trim();
-        const deviceFingerprint = (body.device_fingerprint ?? '').trim().toLowerCase();
+        const licenseKey = normalizeLicenseKey(body.license_key);
+        const deviceFingerprint = String(body.device_fingerprint ?? '').trim().toLowerCase();
 
         if (!licenseKey || !/^[0-9a-f]{64}$/.test(deviceFingerprint)) {
           return jsonResponse({ error: 'Missing or invalid license_key or device_fingerprint.' }, 400);
@@ -1316,6 +1229,11 @@ export default {
 
         if (license.revoked !== 0) {
           return jsonResponse({ error: 'License revoked.' }, 403);
+        }
+
+        // Expired licenses previously still received a (born-expired) certificate.
+        if (license.expires_at !== null && now > license.expires_at) {
+          return jsonResponse({ error: 'This license key has expired.' }, 403);
         }
 
         // 2. For Gumroad licenses, re-verify with Gumroad at most once per 24 hours per license
@@ -1403,8 +1321,8 @@ export default {
           license_key?: string;
           email?: string;
         };
-        const licenseKey = (body.license_key ?? '').trim();
-        const inputEmail = (body.email ?? '').trim().toLowerCase();
+        const licenseKey = normalizeLicenseKey(body.license_key);
+        const inputEmail = String(body.email ?? '').trim().toLowerCase().slice(0, 254);
 
         if (!licenseKey) {
           return jsonResponse({ error: 'Please enter your license key.' }, 400);
@@ -1481,9 +1399,10 @@ export default {
           }
         } else {
           // Grandfathered / legacy licenses: use key only unless customer_email was set and provided
-          if (license.customer_email && inputEmail) {
+          // If an email is on file it is ALWAYS required (omitting it used to skip the check).
+          if (license.customer_email) {
             const storedEmail = license.customer_email.trim().toLowerCase();
-            if (!constantTimeEqual(inputEmail, storedEmail)) {
+            if (!inputEmail || !constantTimeEqual(inputEmail, storedEmail)) {
               return jsonResponse({ error: genericError }, 400);
             }
           }
@@ -1593,11 +1512,15 @@ export default {
       });
     }
 
-    // List activations for a license key so user/app can view registered devices
+    // List activations for a license key so user/app can view registered devices.
+    // Hardened: rate-limited, tolerant JSON parsing, fingerprints masked (the key alone is a weak credential).
     if (url.pathname === '/api/v1/devices' && request.method === 'POST') {
       try {
-        const body = (await request.json()) as { license_key?: string };
-        const licenseKey = (body.license_key ?? '').trim();
+        if (!checkRateLimit(`devices:${getClientIp(request)}`, 20, 60000)) {
+          return jsonResponse({ error: 'Rate limit exceeded. Please wait a minute.' }, 429);
+        }
+        const body = (await request.json().catch(() => ({}))) as { license_key?: string };
+        const licenseKey = normalizeLicenseKey(body.license_key);
         if (!licenseKey) {
           return jsonResponse({ error: 'Missing license_key.' }, 400);
         }
@@ -1606,8 +1529,11 @@ export default {
         )
           .bind(licenseKey)
           .all<{ device_name: string; device_fingerprint: string; activated_at: number }>();
-        return jsonResponse({ devices: devices.results ?? [] });
+        return jsonResponse({
+          devices: (devices.results ?? []).map((d) => ({ ...d, device_fingerprint: maskFingerprint(d.device_fingerprint) })),
+        });
       } catch (err) {
+        console.error('Device list error:', err);
         return jsonResponse({ error: 'Internal server error' }, 500);
       }
     }
@@ -1616,14 +1542,20 @@ export default {
     if (url.pathname === '/api/v1/deactivate' && request.method === 'POST') {
       try {
         const clientIp = getClientIp(request);
-        const body = (await request.json()) as {
+        if (!checkRateLimit(`deact:${clientIp}`, 20, 60000)) {
+          return jsonResponse({ error: 'Rate limit exceeded. Please wait a minute.' }, 429);
+        }
+        const body = (await request.json().catch(() => ({}))) as {
           license_key?: string;
           device_fingerprint?: string;
           device_name?: string;
         };
-        const licenseKey = (body.license_key ?? '').trim();
-        const deviceFingerprint = (body.device_fingerprint ?? '').trim().toLowerCase();
-        const deviceName = (body.device_name ?? '').trim();
+        const licenseKey = normalizeLicenseKey(body.license_key);
+        const deviceFingerprint = String(body.device_fingerprint ?? '').trim().toLowerCase();
+        const deviceName = String(body.device_name ?? '').trim().slice(0, 64);
+        if (deviceFingerprint && !/^[0-9a-f]{64}$/.test(deviceFingerprint)) {
+          return jsonResponse({ error: 'Invalid device_fingerprint.' }, 400);
+        }
 
         if (!licenseKey || (!deviceFingerprint && !deviceName)) {
           return jsonResponse(
@@ -1733,98 +1665,221 @@ export default {
       }
     }
 
-    // Admin endpoint: list recent user reviews / feedback
-    if (url.pathname === '/api/v1/admin/reviews/list' && (request.method === 'POST' || request.method === 'GET')) {
+    // ------------------------------------------------------------------
+    // Admin API (Bearer token ONLY — the former `?token=` query fallback leaked the secret
+    // into access logs, browser history and Referer headers).
+    // ------------------------------------------------------------------
+    if (url.pathname.startsWith('/api/v1/admin/')) {
+      const adminIp = getClientIp(request);
+      if (!checkRateLimit(`admin:${adminIp}`, 120, 60000)) {
+        return jsonResponse({ error: 'Rate limit exceeded.' }, 429);
+      }
       const auth = request.headers.get('Authorization') ?? '';
-      const queryToken = url.searchParams.get('token');
-      const isAuthorized = env.ADMIN_API_TOKEN && (
-        constantTimeEqual(auth, `Bearer ${env.ADMIN_API_TOKEN}`) ||
-        (queryToken && constantTimeEqual(queryToken, env.ADMIN_API_TOKEN))
-      );
-      if (!isAuthorized) {
+      if (!env.ADMIN_API_TOKEN || !constantTimeEqual(auth, `Bearer ${env.ADMIN_API_TOKEN}`)) {
+        // Throttle credential guessing separately and more strictly than normal traffic.
+        if (!checkRateLimit(`adminfail:${adminIp}`, 10, 60000)) {
+          return jsonResponse({ error: 'Too many failed attempts.' }, 429);
+        }
         return jsonResponse({ error: 'Unauthorized' }, 401);
       }
-
-      const rows = await env.DB.prepare(
-        'SELECT * FROM reviews ORDER BY created_at DESC LIMIT 50'
-      ).all<ReviewRow>();
-
-      return jsonResponse({ ok: true, reviews: rows.results ?? [] });
-    }
-
-    // Admin endpoint: approve or unapprove a review for website display
-    if (url.pathname === '/api/v1/admin/reviews/approve' && request.method === 'POST') {
-      const auth = request.headers.get('Authorization') ?? '';
-      const queryToken = url.searchParams.get('token');
-      const isAuthorized = env.ADMIN_API_TOKEN && (
-        constantTimeEqual(auth, `Bearer ${env.ADMIN_API_TOKEN}`) ||
-        (queryToken && constantTimeEqual(queryToken, env.ADMIN_API_TOKEN))
-      );
-      if (!isAuthorized) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
-      }
-
-      const body = (await request.json().catch(() => ({}))) as {
-        id?: number;
-        is_approved?: boolean;
-      };
-
-      if (!body.id || typeof body.id !== 'number') {
-        return jsonResponse({ error: 'Missing or invalid review id.' }, 400);
-      }
-
-      const isApproved = body.is_approved !== false ? 1 : 0;
-      await env.DB.prepare(
-        'UPDATE reviews SET is_approved = ?1 WHERE id = ?2'
-      )
-        .bind(isApproved, body.id)
-        .run();
-
-      return jsonResponse({ ok: true, id: body.id, is_approved: isApproved });
-    }
-
-    // Admin endpoint: issue new direct license keys (for itch.io / direct sales / promos)
-    if (url.pathname === '/api/v1/admin/issue' && request.method === 'POST') {
-      const auth = request.headers.get('Authorization') ?? '';
-      if (
-        !env.ADMIN_API_TOKEN ||
-        !constantTimeEqual(auth, `Bearer ${env.ADMIN_API_TOKEN}`)
-      ) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
-      }
-
-      const body = (await request.json().catch(() => ({}))) as {
-        customer_email?: string;
-        max_devices?: number;
-        source?: string;
-      };
-      const licenseKey = generateLicenseKey();
-      const licenseId = `LIC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-      const maxDevices = body.max_devices ?? 3;
-      const source = body.source ?? 'direct';
       const now = Math.floor(Date.now() / 1000);
+      const adminPath = url.pathname.slice('/api/v1/admin'.length);
+      const readBody = async <T,>(): Promise<T> => (await request.json().catch(() => ({}))) as T;
 
-      await env.DB.prepare(
-        `INSERT INTO licenses
-         (license_key, license_id, customer_email, tier, max_devices, revoked, expires_at, source, created_at)
-         VALUES (?1, ?2, ?3, 'pro', ?4, 0, NULL, ?5, ?6)`,
-      )
-        .bind(
-          licenseKey,
-          licenseId,
-          body.customer_email ?? null,
-          maxDevices,
-          source,
-          now,
-        )
-        .run();
+      try {
+        // --- Reviews moderation -------------------------------------------------
+        if (adminPath === '/reviews/list' && (request.method === 'POST' || request.method === 'GET')) {
+          const rows = await env.DB.prepare('SELECT * FROM reviews ORDER BY created_at DESC LIMIT 50').all<ReviewRow>();
+          return jsonResponse({ ok: true, reviews: rows.results ?? [] });
+        }
 
-      return jsonResponse({
-        license_key: licenseKey,
-        license_id: licenseId,
-        max_devices: maxDevices,
-        source,
-      });
+        if (adminPath === '/reviews/approve' && request.method === 'POST') {
+          const body = await readBody<{ id?: number; is_approved?: boolean }>();
+          if (typeof body.id !== 'number' || !Number.isInteger(body.id) || body.id < 1) {
+            return jsonResponse({ error: 'Missing or invalid review id.' }, 400);
+          }
+          const isApproved = body.is_approved !== false ? 1 : 0;
+          await env.DB.prepare('UPDATE reviews SET is_approved = ?1 WHERE id = ?2').bind(isApproved, body.id).run();
+          return jsonResponse({ ok: true, id: body.id, is_approved: isApproved });
+        }
+
+        // --- License issuing (single or team batch) -----------------------------
+        if (adminPath === '/issue' && request.method === 'POST') {
+          const body = await readBody<{
+            customer_email?: string;
+            max_devices?: number;
+            source?: string;
+            organization?: string;
+            count?: number;
+            expires_in_days?: number;
+          }>();
+          const maxDevices = parseMaxDevices(body.max_devices, 3, 1000);
+          if (maxDevices === null) {
+            return jsonResponse({ error: 'max_devices must be an integer between 1 and 1000.' }, 400);
+          }
+          const source = body.source ?? 'direct';
+          if (!(ADMIN_LICENSE_SOURCES as readonly string[]).includes(source)) {
+            return jsonResponse({ error: `source must be one of: ${ADMIN_LICENSE_SOURCES.join(', ')}` }, 400);
+          }
+          if (body.customer_email !== undefined && body.customer_email !== null && !isValidEmail(body.customer_email)) {
+            return jsonResponse({ error: 'customer_email is not a valid email address.' }, 400);
+          }
+          const count = body.count === undefined ? 1 : body.count;
+          if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 100) {
+            return jsonResponse({ error: 'count must be an integer between 1 and 100.' }, 400);
+          }
+          let expiresAt: number | null = null;
+          if (body.expires_in_days !== undefined && body.expires_in_days !== null) {
+            if (!Number.isInteger(body.expires_in_days) || body.expires_in_days < 1 || body.expires_in_days > 3650) {
+              return jsonResponse({ error: 'expires_in_days must be an integer between 1 and 3650.' }, 400);
+            }
+            expiresAt = now + body.expires_in_days * 86400;
+          }
+          const organization = typeof body.organization === 'string' ? body.organization.trim().slice(0, 80) || null : null;
+
+          const issued: Array<{ license_key: string; license_id: string }> = [];
+          for (let n = 0; n < count; n++) {
+            const licenseKey = generateLicenseKey();
+            const licenseId = `LIC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+            await env.DB.prepare(
+              `INSERT INTO licenses
+               (license_key, license_id, customer_email, tier, max_devices, revoked, expires_at, source, created_at, organization)
+               VALUES (?1, ?2, ?3, 'pro', ?4, 0, ?5, ?6, ?7, ?8)`,
+            )
+              .bind(licenseKey, licenseId, body.customer_email ?? null, maxDevices, expiresAt, source, now, organization)
+              .run();
+            await logAuditEvent(env, licenseKey, 'admin_issue', null, organization, adminIp);
+            issued.push({ license_key: licenseKey, license_id: licenseId });
+          }
+
+          // Backwards compatible: single issue keeps the original flat response shape.
+          if (count === 1) {
+            return jsonResponse({
+              ...issued[0],
+              max_devices: maxDevices,
+              source,
+              organization,
+              expires_at: expiresAt,
+            });
+          }
+          return jsonResponse({ licenses: issued, max_devices: maxDevices, source, organization, expires_at: expiresAt });
+        }
+
+        // --- Fleet management ---------------------------------------------------
+        if (adminPath === '/licenses' && request.method === 'GET') {
+          const q = (url.searchParams.get('q') ?? '').replace(/[%_]/g, '').trim().slice(0, 64);
+          const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 1), 200);
+          const offset = Math.max(parseInt(url.searchParams.get('offset') ?? '0', 10) || 0, 0);
+          const rows = await env.DB.prepare(
+            `SELECT l.license_key, l.license_id, l.customer_email, l.tier, l.max_devices, l.revoked, l.expires_at,
+                    l.source, l.organization, l.created_at,
+                    (SELECT COUNT(*) FROM device_activations d WHERE d.license_key = l.license_key) AS active_devices
+             FROM licenses l
+             WHERE (?1 = '' OR l.organization LIKE ?2 OR l.customer_email LIKE ?2 OR l.license_id LIKE ?2)
+             ORDER BY l.created_at DESC LIMIT ?3 OFFSET ?4`,
+          )
+            .bind(q, `%${q}%`, limit, offset)
+            .all();
+          return jsonResponse({ ok: true, limit, offset, licenses: rows.results ?? [] });
+        }
+
+        if (adminPath === '/licenses/revoke' && request.method === 'POST') {
+          const body = await readBody<{ license_key?: string; revoked?: boolean }>();
+          const licenseKey = normalizeLicenseKey(body.license_key);
+          if (!licenseKey) return jsonResponse({ error: 'Missing license_key.' }, 400);
+          const revoke = body.revoked !== false;
+          const res = await env.DB.prepare('UPDATE licenses SET revoked = ?1 WHERE license_key = ?2')
+            .bind(revoke ? 1 : 0, licenseKey)
+            .run();
+          if (!res.meta?.changes) return jsonResponse({ error: 'License not found.' }, 404);
+          if (revoke) {
+            await env.DB.prepare('DELETE FROM device_activations WHERE license_key = ?1').bind(licenseKey).run();
+          }
+          await logAuditEvent(env, licenseKey, revoke ? 'admin_revoke' : 'admin_restore', null, null, adminIp);
+          return jsonResponse({ ok: true, license_key: licenseKey, revoked: revoke });
+        }
+
+        if (adminPath === '/licenses/seats' && request.method === 'POST') {
+          const body = await readBody<{ license_key?: string; max_devices?: number }>();
+          const licenseKey = normalizeLicenseKey(body.license_key);
+          const maxDevices = parseMaxDevices(body.max_devices, 0, 1000);
+          if (!licenseKey || maxDevices === null || maxDevices < 1) {
+            return jsonResponse({ error: 'license_key and max_devices (1-1000) are required.' }, 400);
+          }
+          const res = await env.DB.prepare('UPDATE licenses SET max_devices = ?1 WHERE license_key = ?2')
+            .bind(maxDevices, licenseKey)
+            .run();
+          if (!res.meta?.changes) return jsonResponse({ error: 'License not found.' }, 404);
+          const active = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM device_activations WHERE license_key = ?1')
+            .bind(licenseKey)
+            .first<{ cnt: number }>();
+          await logAuditEvent(env, licenseKey, `admin_set_seats:${maxDevices}`, null, null, adminIp);
+          return jsonResponse({ ok: true, license_key: licenseKey, max_devices: maxDevices, active_devices: active?.cnt ?? 0 });
+        }
+
+        // --- Auditability: JSON or CSV export of the activation audit trail -------
+        if (adminPath === '/audit' && request.method === 'GET') {
+          const licenseKey = normalizeLicenseKey(url.searchParams.get('license_key'));
+          const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') ?? '500', 10) || 500, 1), 5000);
+          const rows = await env.DB.prepare(
+            `SELECT id, license_key, action, device_fingerprint, device_name, ip_hash, created_at
+             FROM activation_audit_log WHERE (?1 = '' OR license_key = ?1) ORDER BY id DESC LIMIT ?2`,
+          )
+            .bind(licenseKey, limit)
+            .all<{
+              id: number;
+              license_key: string;
+              action: string;
+              device_fingerprint: string | null;
+              device_name: string | null;
+              ip_hash: string | null;
+              created_at: number;
+            }>();
+          const events = rows.results ?? [];
+          if (url.searchParams.get('format') === 'csv') {
+            const header = 'id,license_key,action,device_fingerprint,device_name,ip_hash,created_at_iso';
+            const lines = events.map((e) =>
+              [e.id, e.license_key, e.action, e.device_fingerprint, e.device_name, e.ip_hash, new Date(e.created_at * 1000).toISOString()]
+                .map(csvEscape)
+                .join(','),
+            );
+            return new Response([header, ...lines].join('\n') + '\n', {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/csv; charset=utf-8',
+                'Content-Disposition': 'attachment; filename="closr-audit.csv"',
+                'X-Content-Type-Options': 'nosniff',
+                'Cache-Control': 'no-store',
+              },
+            });
+          }
+          return jsonResponse({ ok: true, events });
+        }
+
+        if (adminPath === '/stats' && request.method === 'GET') {
+          const [lic, act, rev, recent, bySource] = await Promise.all([
+            env.DB.prepare('SELECT COUNT(*) AS n FROM licenses').first<{ n: number }>(),
+            env.DB.prepare('SELECT COUNT(*) AS n FROM device_activations').first<{ n: number }>(),
+            env.DB.prepare('SELECT COUNT(*) AS n FROM licenses WHERE revoked = 1').first<{ n: number }>(),
+            env.DB.prepare('SELECT COUNT(*) AS n FROM activation_audit_log WHERE created_at > ?1')
+              .bind(now - 86400)
+              .first<{ n: number }>(),
+            env.DB.prepare('SELECT source, COUNT(*) AS n FROM licenses GROUP BY source').all<{ source: string; n: number }>(),
+          ]);
+          return jsonResponse({
+            ok: true,
+            licenses: lic?.n ?? 0,
+            active_devices: act?.n ?? 0,
+            revoked: rev?.n ?? 0,
+            audit_events_24h: recent?.n ?? 0,
+            by_source: bySource.results ?? [],
+          });
+        }
+      } catch (err) {
+        console.error('Admin API error:', err);
+        return jsonResponse({ error: 'Internal server error' }, 500);
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
     }
 
     if (request.headers.get('Accept')?.includes('text/html')) {

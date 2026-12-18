@@ -1,0 +1,5 @@
+{
+  "max_attention_percent": 5,
+  "max_recorded_bytes": 10737418240,
+  "max_failed_recipients": 2
+}

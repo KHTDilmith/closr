@@ -9,6 +9,7 @@ import '../src/rust/api/app_api.dart' as rust_api;
 import '../state/beside_state.dart';
 import '../theme/beside_theme.dart';
 import '../theme/device_svgs.dart';
+import 'call_screen.dart';
 import 'group_chat_screen.dart';
 import 'pro_upgrade_sheet.dart';
 
@@ -62,7 +63,10 @@ class StagedAttachment {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  late rust_api.DiscoveredPeerCard _currentPeer;
+  late rust_api.DiscoveredPeerCard _selectedPeerFallback;
+  rust_api.DiscoveredPeerCard get _currentPeer =>
+      _resolvePeerCard(_selectedPeerFallback.fingerprint);
+  Timer? _livenessTimer;
   bool _showSharedFilesDesktopPanel = false;
 
   final TextEditingController _textController = TextEditingController();
@@ -89,12 +93,20 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
-    _currentPeer = widget.peer;
+    _selectedPeerFallback = widget.peer;
     _lastKnownTotalMessages = widget.state.getChatMessages(_currentPeer.fingerprint).length;
     widget.state.addListener(_onStateUpdated);
     widget.state.markChatAsRead(_currentPeer.fingerprint);
 
     _scrollController.addListener(_onScroll);
+
+    // Actively verify whether the open chat peer is truly reachable right now and every 5s.
+    unawaited(widget.state.probePeerLiveness(_currentPeer.fingerprint));
+    _livenessTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted) {
+        unawaited(widget.state.probePeerLiveness(_currentPeer.fingerprint));
+      }
+    });
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollToBottom(animated: false);
@@ -103,6 +115,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _livenessTimer?.cancel();
     _scrollController.removeListener(_onScroll);
     widget.state.removeListener(_onStateUpdated);
     _textController.dispose();
@@ -126,8 +139,8 @@ class _ChatScreenState extends State<ChatScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _scrollController.hasClients) {
           final pos = _scrollController.position;
-          // Only auto-scroll to bottom if user is already near the bottom (within 80px)
-          if (pos.maxScrollExtent - pos.pixels <= 80) {
+          // With reverse: true, offset 0.0 is the bottom (latest message).
+          if (pos.pixels <= 80) {
             _scrollToBottom(animated: true);
           }
         }
@@ -137,7 +150,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _selectPeer(rust_api.DiscoveredPeerCard peer) {
     setState(() {
-      _currentPeer = peer;
+      _selectedPeerFallback = peer;
       _pagedLimit = 50;
       _lastKnownTotalMessages = widget.state.getChatMessages(peer.fingerprint).length;
       _isSearching = false;
@@ -147,7 +160,10 @@ class _ChatScreenState extends State<ChatScreen> {
       _textController.clear();
     });
     widget.state.markChatAsRead(peer.fingerprint);
-    _scrollToBottom(animated: false);
+    unawaited(widget.state.probePeerLiveness(peer.fingerprint));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToBottom(animated: false);
+    });
   }
 
   rust_api.DiscoveredPeerCard _resolvePeerCard(String fp) {
@@ -177,22 +193,15 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _onScroll() {
     if (!_scrollController.hasClients || _isLoadingMore) return;
-    if (_scrollController.position.pixels <= _scrollController.position.minScrollExtent + 60) {
+    // With reverse: true, scrolling up toward older messages approaches maxScrollExtent.
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 60) {
       final total = widget.state.getChatMessages(_currentPeer.fingerprint).length;
       if (_pagedLimit < total) {
         _isLoadingMore = true;
-        final oldMaxScroll = _scrollController.position.maxScrollExtent;
-        final oldPixels = _scrollController.position.pixels;
         setState(() {
           _pagedLimit = (_pagedLimit + 50).clamp(0, total);
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _scrollController.hasClients) {
-            final delta = _scrollController.position.maxScrollExtent - oldMaxScroll;
-            if (delta > 0) {
-              _scrollController.jumpTo(oldPixels + delta);
-            }
-          }
           _isLoadingMore = false;
         });
       }
@@ -203,12 +212,12 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!_scrollController.hasClients) return;
     if (animated) {
       _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
+        0.0,
         duration: const Duration(milliseconds: 250),
         curve: Curves.easeOutCubic,
       );
     } else {
-      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      _scrollController.jumpTo(0.0);
     }
   }
 
@@ -218,16 +227,12 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   String get _connectionStatusLabel {
-    if (_isPeerOnline) return 'Connected';
-    final hasEndpoint = widget.state.peerEndpointCacheEntry(_currentPeer.fingerprint) != null;
-    if (hasEndpoint) return 'Searching / Reconnecting...';
-    return 'Not on this network';
+    if (_isPeerOnline) return 'Online';
+    return 'Offline';
   }
 
   Color get _connectionStatusColor {
     if (_isPeerOnline) return BesideColors.emerald;
-    final hasEndpoint = widget.state.peerEndpointCacheEntry(_currentPeer.fingerprint) != null;
-    if (hasEndpoint) return BesideColors.amber;
     return BesideColors.textMuted;
   }
 
@@ -1550,6 +1555,44 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           // Actions
           IconButton(
+            tooltip: _isPeerOnline ? 'Voice call' : 'Peer offline',
+            icon: Icon(
+              Icons.call_rounded,
+              color: _isPeerOnline ? BesideColors.emerald : BesideColors.textMuted,
+              size: 20,
+            ),
+            onPressed: _isPeerOnline
+                ? () {
+                    final nav = Navigator.of(context);
+                    unawaited(widget.state.callController.startCall(_currentPeer, video: false));
+                    nav.push(
+                      MaterialPageRoute(
+                        builder: (_) => CallScreen(controller: widget.state.callController),
+                      ),
+                    );
+                  }
+                : null,
+          ),
+          IconButton(
+            tooltip: _isPeerOnline ? 'Video call' : 'Peer offline',
+            icon: Icon(
+              Icons.videocam_rounded,
+              color: _isPeerOnline ? BesideColors.accent : BesideColors.textMuted,
+              size: 21,
+            ),
+            onPressed: _isPeerOnline
+                ? () {
+                    final nav = Navigator.of(context);
+                    unawaited(widget.state.callController.startCall(_currentPeer, video: true));
+                    nav.push(
+                      MaterialPageRoute(
+                        builder: (_) => CallScreen(controller: widget.state.callController),
+                      ),
+                    );
+                  }
+                : null,
+          ),
+          IconButton(
             tooltip: 'Search conversation',
             icon: Icon(
               _isSearching ? Icons.search_off_rounded : Icons.search_rounded,
@@ -2263,9 +2306,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
     return ListView.builder(
       controller: _scrollController,
+      reverse: true,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       itemCount: messages.length,
-      itemBuilder: (context, index) {
+      itemBuilder: (context, reversedIndex) {
+        final index = messages.length - 1 - reversedIndex;
         final message = messages[index];
         final showDateHeader = index == 0 ||
             !_isSameDay(messages[index - 1].timestamp, message.timestamp);

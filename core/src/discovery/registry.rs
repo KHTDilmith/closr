@@ -51,9 +51,9 @@ pub struct RegistryPolicy {
 impl Default for RegistryPolicy {
     fn default() -> Self {
         Self {
-            endpoint_ttl: Duration::from_secs(60),
-            probe_after: Duration::from_secs(8),
-            goodbye_grace: Duration::from_secs(3),
+            endpoint_ttl: Duration::from_secs(25),
+            probe_after: Duration::from_secs(4),
+            goodbye_grace: Duration::from_secs(2),
         }
     }
 }
@@ -602,13 +602,13 @@ mod tests {
         );
 
         // Past the probe window both are probe candidates.
-        let t1 = t0 + Duration::from_secs(30);
+        let t1 = t0 + Duration::from_secs(15);
         assert_eq!(r.probe_candidates(t1, false).len(), 2);
         // Only B answers.
         r.record_probe("192.168.1.6:5000".parse().unwrap(), true, t1);
         r.record_probe("192.168.1.5:5000".parse().unwrap(), false, t1);
 
-        let t2 = t0 + Duration::from_secs(80); // beyond endpoint_ttl for A (never re-confirmed)
+        let t2 = t0 + Duration::from_secs(35); // beyond endpoint_ttl (25s) for A, within ttl for B (confirmed at t1)
         r.reap(t2);
         // B was confirmed at t1 (within ttl of t2), A was not.
         let snap = r.snapshot(t2);
@@ -812,13 +812,13 @@ mod tests {
             t0,
         );
 
-        // At 5 seconds: not yet stale (policy is 8s)
+        // At 2 seconds: not yet stale (policy is 4s)
         assert!(r
-            .probe_candidates(t0 + Duration::from_secs(5), false)
+            .probe_candidates(t0 + Duration::from_secs(2), false)
             .is_empty());
 
-        // At 8 seconds: should probe candidate
-        let t8 = t0 + Duration::from_secs(8);
+        // At 4 seconds: should probe candidate
+        let t8 = t0 + Duration::from_secs(4);
         assert_eq!(r.probe_candidates(t8, false).len(), 1);
 
         // Probe fails -> endpoint is unreachable -> immediately disappears from snapshot

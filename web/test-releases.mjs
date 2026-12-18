@@ -7,6 +7,7 @@
 import assert from 'node:assert';
 import {
   formatBytes,
+  fetchReleasesFromGitHub,
   parseSemver,
   compareSemver,
   cleanVersion,
@@ -129,3 +130,53 @@ assert.ok(atomFeed.includes(`<entry>`));
 console.log('  [PASS] Atom XML feed generation');
 
 console.log('\nAll Beside Releases Service unit tests PASSED successfully!');
+
+// Deterministic GitHub fixtures; no network or credentials required.
+const originalFetch = globalThis.fetch;
+const release = {tag_name:'v1.0.0', assets:[]};
+const fixture = data => new Response(JSON.stringify(data), {headers:{ETag:'test'}});
+const hash = 'c'.repeat(64);
+
+// Invalid sizes
+for (const size of [NaN,Infinity,0.5]) assert.equal(formatBytes(size),'0 B');
+
+// Literal checksum filenames
+assert.equal(extractSha256ForAsset('a[ b.apk',`${hash}  a[ b.apk`),hash);
+assert.equal(extractSha256ForAsset('app.zip',`${hash} app.zip.old`),'Checksum not published');
+
+// Digest validation
+globalThis.fetch = async () => fixture([{...release,assets:[{name:'a.apk',digest:'sha256:bad'}]}]);
+assert.equal((await fetchReleasesFromGitHub('test/digest')).latest.assets[0].sha256,'Checksum not published');
+
+// No invented platform assets
+assert.equal((await fetchReleasesFromGitHub('test/assets')).latest.assets.length,1);
+
+// Draft-only results
+globalThis.fetch = async () => fixture([{...release,draft:true}]);
+assert.ok((await fetchReleasesFromGitHub('test/drafts')).latest.isLatest);
+
+// Fetch deadline
+let signal;
+globalThis.fetch = async (_,options) => {signal=options.signal; return fixture([release]);};
+await fetchReleasesFromGitHub('test/deadline');
+assert.ok(signal instanceof AbortSignal);
+
+// Revalidation isolation
+const clock = Date.now;
+const future = clock()+900000;
+Date.now = () => future;
+globalThis.fetch = async url => {
+  if(url.includes('test/other')) return fixture([{...release,tag_name:'v2.0.0'}]);
+  await fetchReleasesFromGitHub('test/other');
+  return new Response(null,{status:304});
+};
+assert.equal((await fetchReleasesFromGitHub('test/deadline')).latest.tag,'v1.0.0');
+Date.now = clock;
+
+globalThis.fetch = async () => fixture([{...release,assets:[{name:'release notes.txt'}]}]);
+assert.equal((await fetchReleasesFromGitHub('test/misc')).latest.assets[0].downloadPath,'https://github.com/test/misc/releases/download/v1.0.0/release%20notes.txt');
+globalThis.fetch = async () => fixture([{tag_name:'not a release'}, {...release,assets:[{name:'<bad>.zip'}]}]);
+const filtered = await fetchReleasesFromGitHub('test/metadata');
+assert.equal(filtered.releases.length,1);
+assert.equal(filtered.latest.assets.length,0);
+globalThis.fetch = originalFetch;

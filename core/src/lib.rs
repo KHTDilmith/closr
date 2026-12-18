@@ -17,7 +17,7 @@ pub const DEFAULT_CHUNK_SIZE: usize = 65_536; // 64 KB
 
 pub const HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 pub const CONTROL_READ_TIMEOUT_SECS: u64 = 30;
-pub const STALLED_STREAM_TIMEOUT_SECS: u64 = 15;
+pub const STALLED_STREAM_TIMEOUT_SECS: u64 = 35;
 pub const RESPONSE_WAIT_TIMEOUT_SECS: u64 = 60;
 pub const PAIRING_WINDOW_TIMEOUT_SECS: u64 = 60;
 
@@ -25,12 +25,15 @@ pub const DEFAULT_MAX_CONCURRENT_PEER_TRANSFERS_WINDOWS: usize = 4;
 pub const DEFAULT_MAX_CONCURRENT_PEER_TRANSFERS_ANDROID: usize = 2;
 pub const MAX_CONCURRENT_PEER_TRANSFERS_HARD_CAP: usize = 8;
 
+pub mod audit;
 pub mod crypto;
 pub mod discovery;
 pub mod error;
 pub mod file_io;
 pub mod identity;
 pub mod net;
+pub mod policy;
 pub mod protocol;
+pub mod smart_inbox;
 pub mod transfer;
 pub mod transport;

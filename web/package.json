@@ -1,6 +1,6 @@
 {
   "name": "beside-license-worker",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Cloudflare Worker + D1 Ed25519 License Activation Server for Beside Pro",
   "scripts": {
@@ -8,11 +8,14 @@
     "deploy": "wrangler deploy",
     "test": "esbuild src/index.ts --bundle --format=esm --target=es2022 --outfile=dist/worker.mjs && node test-proxy.mjs && esbuild test-releases.mjs --bundle --platform=node --format=esm --target=es2022 --outfile=dist/test-releases.mjs && node dist/test-releases.mjs",
     "db:init:local": "wrangler d1 execute beside-licenses-db --local --file=./schema.sql",
-    "db:init:remote": "wrangler d1 execute beside-licenses-db --remote --file=./schema.sql"
+    "db:init:remote": "wrangler d1 execute beside-licenses-db --remote --file=./schema.sql",
+    "test:security": "esbuild src/security.ts --bundle --format=esm --platform=node --target=es2022 --outfile=dist/security.mjs && node --test test-security.mjs",
+    "typecheck": "tsc --noEmit -p ."
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250109.0",
     "typescript": "^5.7.2",
-    "wrangler": "^3.99.0"
+    "wrangler": "^3.99.0",
+    "esbuild": "^0.21.5"
   }
 }

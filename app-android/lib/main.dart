@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'src/rust/frb_generated.dart';
 import 'theme/beside_theme.dart';
 import 'state/beside_state.dart';
+import 'screens/call_screen.dart';
 import 'screens/home_screen.dart';
+import 'services/call_controller.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/splash_screen.dart';
 
@@ -57,16 +59,35 @@ class _BesideAppState extends State<BesideApp> with WidgetsBindingObserver {
   final BesideState _state = BesideState();
   late bool _isSplashDone;
 
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  bool _incomingCallScreenOpen = false;
+
   @override
   void initState() {
     super.initState();
     _isSplashDone = !widget.showSplash;
     WidgetsBinding.instance.addObserver(this);
+    _state.callController.addListener(_onCallStateChanged);
     _state.initialize();
+  }
+
+  void _onCallStateChanged() {
+    final phase = _state.callController.phase;
+    if (phase == CallPhase.ringingIncoming && !_incomingCallScreenOpen) {
+      _incomingCallScreenOpen = true;
+      _navigatorKey.currentState
+          ?.push(
+            MaterialPageRoute(
+              builder: (_) => CallScreen(controller: _state.callController),
+            ),
+          )
+          .whenComplete(() => _incomingCallScreenOpen = false);
+    }
   }
 
   @override
   void dispose() {
+    _state.callController.removeListener(_onCallStateChanged);
     WidgetsBinding.instance.removeObserver(this);
     _state.dispose();
     super.dispose();
@@ -74,8 +95,10 @@ class _BesideAppState extends State<BesideApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Do NOT treat AppLifecycleState.inactive as backgrounded — opening the file picker,
+    // permission dialogs, or pulling down the notification shade triggers `inactive` and
+    // must not tear down LAN discovery or Wi-Fi locks.
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
       _state.onAppBackgrounded();
     } else if (state == AppLifecycleState.resumed) {
@@ -96,6 +119,7 @@ class _BesideAppState extends State<BesideApp> with WidgetsBindingObserver {
         BesideColors.isDark = isDark;
 
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'Closr',
           debugShowCheckedModeBanner: false,
           theme: BesideTheme.lightTheme,

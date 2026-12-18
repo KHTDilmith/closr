@@ -1479,7 +1479,7 @@ pub fn start_app_listener(
                         Ok(res) => res,
                         Err(_) => continue,
                     };
-                    let _ = tcp_stream.set_nodelay(true);
+                    beside_core::transport::configure_tcp_stream(&tcp_stream);
 
                     let cert_inner = cert_clone.clone();
                     let dev_name_inner = dev_name_clone.clone();
@@ -1998,12 +1998,18 @@ async fn handle_incoming_connection(
         let start_time = Instant::now();
 
         let progress_task = tokio::spawn(async move {
+            let mut last_emit = Instant::now() - Duration::from_secs(1);
             while let Some(evt) = event_rx.recv().await {
                 match evt {
                     beside_core::transfer::throughput::TransferProgressEvent::Progress {
                         bytes_transferred,
                         total_bytes,
                     } => {
+                        let is_final = total_bytes > 0 && bytes_transferred >= total_bytes;
+                        if !is_final && last_emit.elapsed() < Duration::from_millis(150) {
+                            continue;
+                        }
+                        last_emit = Instant::now();
                         let elapsed = start_time.elapsed().as_secs_f64();
                         let speed_mbps = if elapsed > 0.05 {
                             (bytes_transferred as f64 / 1_048_576.0) / elapsed
@@ -2599,7 +2605,19 @@ pub fn send_file_to_peer(
 
         let connector = TlsConnector::from(Arc::new(client_cfg));
         let server_name = ServerName::try_from("localhost".to_string()).unwrap();
-        let mut tls_stream = match connector.connect(server_name, tcp_stream).await {
+        let mut tls_stream = match tokio::time::timeout(
+            Duration::from_secs(beside_core::HANDSHAKE_TIMEOUT_SECS),
+            connector.connect(server_name, tcp_stream),
+        )
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "TLS handshake timed out",
+            )
+        })
+        .and_then(|r| r)
+        {
             Ok(s) => s,
             Err(e) => {
                 let err_msg = if is_rustls_trust_rejection_io(&e) {
@@ -2766,8 +2784,13 @@ pub fn send_batch_to_peer(
             ..Default::default()
         });
 
-        let tcp_stream =
-            match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&peer_addr))
+        let tcp_stream = {
+            let mut connect_res = None;
+            for attempt in 0..2u8 {
+                let res = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    TcpStream::connect(&peer_addr),
+                )
                 .await
                 .map_err(|_| {
                     std::io::Error::new(
@@ -2775,12 +2798,23 @@ pub fn send_batch_to_peer(
                         "Connection timed out after 10s",
                     )
                 })
-                .and_then(|r| r)
-            {
-                Ok(s) => {
-                    let _ = s.set_nodelay(true);
-                    s
+                .and_then(|r| r);
+                match res {
+                    Ok(s) => {
+                        beside_core::transport::configure_tcp_stream(&s);
+                        connect_res = Some(Ok(s));
+                        break;
+                    }
+                    Err(e) => {
+                        connect_res = Some(Err(e));
+                        if attempt == 0 {
+                            tokio::time::sleep(Duration::from_millis(400)).await;
+                        }
+                    }
                 }
+            }
+            match connect_res.unwrap() {
+                Ok(s) => s,
                 Err(e) => {
                     let _ = sink.add(BatchProgressEvent {
                         event_type: BatchProgressEventType::Failed,
@@ -2792,7 +2826,8 @@ pub fn send_batch_to_peer(
                     guard.remove(&transfer_id_clone);
                     return;
                 }
-            };
+            }
+        };
 
         let client_cfg = match create_client_tls_config(&cert, &peer_fingerprint) {
             Ok(c) => c,
@@ -2811,7 +2846,19 @@ pub fn send_batch_to_peer(
 
         let connector = TlsConnector::from(Arc::new(client_cfg));
         let server_name = ServerName::try_from("localhost".to_string()).unwrap();
-        let mut tls_stream = match connector.connect(server_name, tcp_stream).await {
+        let mut tls_stream = match tokio::time::timeout(
+            Duration::from_secs(beside_core::HANDSHAKE_TIMEOUT_SECS),
+            connector.connect(server_name, tcp_stream),
+        )
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "TLS handshake timed out",
+            )
+        })
+        .and_then(|r| r)
+        {
             Ok(s) => s,
             Err(e) => {
                 let err_msg = if is_rustls_trust_rejection_io(&e) {
@@ -2909,12 +2956,18 @@ pub fn send_batch_to_peer(
         let tid_progress = transfer_id_clone.clone();
 
         let progress_task = tokio::spawn(async move {
+            let mut last_emit = Instant::now() - Duration::from_secs(1);
             while let Some(evt) = event_rx.recv().await {
                 match evt {
                     beside_core::transfer::throughput::TransferProgressEvent::Progress {
                         bytes_transferred,
                         total_bytes,
                     } => {
+                        let is_final = total_bytes > 0 && bytes_transferred >= total_bytes;
+                        if !is_final && last_emit.elapsed() < Duration::from_millis(150) {
+                            continue;
+                        }
+                        last_emit = Instant::now();
                         let elapsed = start_time.elapsed().as_secs_f64();
                         let speed_mbps = if elapsed > 0.05 {
                             (bytes_transferred as f64 / 1_048_576.0) / elapsed

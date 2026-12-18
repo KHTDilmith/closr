@@ -104,10 +104,14 @@ class BesideForegroundService : Service() {
                 putExtra(EXTRA_DIRECTION, direction)
                 putExtra(EXTRA_TOTAL_BYTES, totalBytes)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("BesideFGS", "Could not start foreground transfer service: ${e.message}")
             }
         }
 
@@ -127,14 +131,22 @@ class BesideForegroundService : Service() {
                 putExtra(EXTRA_SPEED_MBPS, speedMbps)
                 putExtra(EXTRA_IS_SLUGGISH, isSluggish)
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                android.util.Log.w("BesideFGS", "Skipping background progress startService: ${e.message}")
+            }
         }
 
         fun stopTransfer(context: Context) {
             val intent = Intent(context, BesideForegroundService::class.java).apply {
                 action = ACTION_STOP_TRANSFER
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                android.util.Log.w("BesideFGS", "Skipping background stopTransfer startService: ${e.message}")
+            }
         }
 
         fun startBackgroundListening(context: Context) {
@@ -507,7 +519,7 @@ class BesideForegroundService : Service() {
 
     private fun handleStartBackgroundListening() {
         isBackgroundListeningActive = true
-        NetworkLocksController.acquireMulticastLock(this)
+        NetworkLocksController.acquireTransferLocks(this)
         if (!isForegroundActive) {
             val notification = buildBackgroundListeningNotification()
             startForegroundCompat(notification)

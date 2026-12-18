@@ -16,6 +16,7 @@ import '../platform/network_change_monitor.dart';
 import '../platform/platform_service.dart';
 import '../platform/store_license_service.dart';
 import '../src/rust/api/app_api.dart' as rust_api;
+import '../services/call_controller.dart';
 import '../update/update_service.dart';
 import '../constants.dart';
 import '../version.dart';
@@ -986,6 +987,41 @@ class BesideState extends ChangeNotifier {
 
   static const String _groupControlPrefix = '__beside_group_ctrl__:';
   static const String _groupMessagePrefix = '__beside_group_msg__:';
+
+  late final CallController callController = CallController(
+    sendSignal: sendCallSignal,
+  );
+
+  /// Sends an encrypted WebRTC call signaling packet over Closr's mTLS peer channel.
+  Future<void> sendCallSignal(
+    rust_api.DiscoveredPeerCard peer,
+    String payload,
+  ) async {
+    if (_configDir == null || _configDir!.isEmpty) return;
+    final addr = resolveBestPeerEndpoint(peer) ?? '';
+    if (addr.isEmpty) return;
+    final item = rust_api.AppBatchSendItem(
+      localPath: payload,
+      relpath: '__beside_native_text__',
+    );
+    final target = rust_api.AppMultiPeerTarget(
+      transferId: BesideId.generate('callsig'),
+      peerAddr: addr,
+      peerFingerprint: peer.fingerprint,
+      peerName: peer.deviceName,
+    );
+    try {
+      final stream = rust_api.sendBatchToMultiplePeers(
+        configDir: _configDir!,
+        targets: [target],
+        items: [item],
+        maxConcurrent: 1,
+      );
+      stream.listen((_) {}, onError: (_) {});
+    } catch (e) {
+      debugPrint('[BesideState] Call signal send failed: $e');
+    }
+  }
 
   final Set<String> _groupSyncedPeerFingerprints = {};
   final Map<String, ({String groupId, DateTime expiresAt})> _pendingIncomingGroupFileRoutes = {};
@@ -3087,6 +3123,52 @@ class BesideState extends ChangeNotifier {
     }
   }
 
+  final Set<String> _livenessProbeInFlight = <String>{};
+
+  /// Actively probes a peer's reachability (used by ChatScreen so going offline
+  /// or coming back online updates the status indicator within seconds).
+  Future<void> probePeerLiveness(String fingerprint) async {
+    final fp = _normalizeFp(fingerprint);
+    if (fp.isEmpty || _livenessProbeInFlight.contains(fp)) return;
+    _livenessProbeInFlight.add(fp);
+    try {
+      rust_api.DiscoveredPeerCard? candidate = _peers[fp] ?? _manualPeers[fp];
+      if (candidate == null) {
+        final cached = _peerEndpointCache[fp];
+        if (cached == null || cached.endpoints.isEmpty) return;
+        candidate = rust_api.DiscoveredPeerCard(
+          instanceName: cached.deviceName,
+          deviceName: cached.deviceName,
+          fingerprint: fp,
+          addresses: cached.addresses,
+          port: cached.port,
+          pairingOpen: false,
+          isTrusted: _trustedPeers.any((t) => _normalizeFp(t.fingerprint) == fp),
+          deviceType: cached.deviceType,
+          endpoints: cached.endpoints,
+        );
+      }
+      final resolved = await _probeAndResolvePeerCard(candidate);
+      if (resolved == null) {
+        final key = _peerKey(candidate);
+        final removedManual =
+            _manualPeers.remove(key) != null || _manualPeers.remove(fp) != null;
+        final removedDiscovered = _peers.remove(fp) != null;
+        if (removedManual || removedDiscovered) {
+          notifyListeners();
+        }
+      } else {
+        final wasOnline = _peers.containsKey(fp) || _manualPeers.containsKey(fp);
+        if (!wasOnline) {
+          _manualPeers[fp] = resolved;
+          notifyListeners();
+        }
+      }
+    } finally {
+      _livenessProbeInFlight.remove(fp);
+    }
+  }
+
   Future<void> _prunePeerIfUnreachable(rust_api.DiscoveredPeerCard peer) async {
     final resolved = await _probeAndResolvePeerCard(peer);
     if (resolved == null) {
@@ -3452,26 +3534,21 @@ class BesideState extends ChangeNotifier {
       await _deleteDiskFileOrFolder(item.filePath!, isFolder: item.isFolder);
     }
 
-    _history.removeAt(itemIndex);
+    _history.remove(item);
     notifyListeners();
     await _saveHistory();
   }
 
   Future<void> clearHistory({HistoryType? type, bool deleteFilesFromDisk = false}) async {
+    final snapshot = _history.where((item) => type == null || item.type == type).toSet();
     if (deleteFilesFromDisk) {
-      final itemsToDelete = type == null ? List.of(_history) : _history.where((item) => item.type == type).toList();
-      for (final item in itemsToDelete) {
+      for (final item in snapshot) {
         if (!item.isOutgoing && item.filePath != null && item.filePath!.trim().isNotEmpty) {
           await _deleteDiskFileOrFolder(item.filePath!, isFolder: item.isFolder);
         }
       }
     }
-
-    if (type == null) {
-      _history.clear();
-    } else {
-      _history.removeWhere((item) => item.type == type);
-    }
+    _history.removeWhere(snapshot.contains);
     notifyListeners();
     await _saveHistory();
   }
@@ -3500,8 +3577,10 @@ class BesideState extends ChangeNotifier {
       final dir = Directory(_saveDirectory!);
       if (!dir.existsSync()) return 0;
       await for (final entity in dir.list(followLinks: false)) {
-        if (entity is File && entity.path.toLowerCase().endsWith('.part')) {
+        if (entity is File && RegExp(r'^\.closr-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.part$').hasMatch(entity.uri.pathSegments.last)) {
           try {
+            final modified = await entity.lastModified();
+            if (DateTime.now().difference(modified) < const Duration(days: 2)) continue;
             await entity.delete();
             cleaned++;
           } catch (e) {
@@ -4739,7 +4818,9 @@ class BesideState extends ChangeNotifier {
       return;
     }
     final tid = event.transferId ?? BesideId.generate('rx');
-    if (event.message != null && event.message!.startsWith(_groupControlPrefix)) {
+    if (event.message != null &&
+        (event.message!.startsWith(_groupControlPrefix) ||
+            event.message!.startsWith(CallController.signalPrefix))) {
       if (event.transferId != null && event.transferId!.isNotEmpty) {
         try {
           await rust_api.respondToTransfer(transferId: tid, accept: true);
@@ -5170,8 +5251,9 @@ class BesideState extends ChangeNotifier {
         await sub.cancel().timeout(const Duration(milliseconds: 300), onTimeout: () {});
       }
       _isDiscovering = false;
-      // Keep last known list intact (no wholesale clearing), mark existing peers unconfirmed
-      _unconfirmedPeerFingerprints.addAll(_peers.keys);
+      // Clear stale peers when discovery stops so open chat screens reflect offline status
+      _unconfirmedPeerFingerprints.clear();
+      _peers.clear();
       notifyListeners();
     } catch (e) {
       debugPrint('Error stopping discovery: $e');
@@ -5732,7 +5814,9 @@ class BesideState extends ChangeNotifier {
       }
       return;
     }
-    if (event.message != null && event.message!.startsWith(_groupControlPrefix)) {
+    if (event.message != null &&
+        (event.message!.startsWith(_groupControlPrefix) ||
+            event.message!.startsWith(CallController.signalPrefix))) {
       final tid = event.transferId ?? '';
       if (tid.isNotEmpty) {
         try {
@@ -5832,6 +5916,32 @@ class BesideState extends ChangeNotifier {
     final tid = event.transferId ?? BesideId.generate('rx');
     final chatPeerFp = _normalizeFp(event.peerFingerprint ?? '');
     String targetConversationFp = chatPeerFp;
+
+    if (isText && messageContent != null && messageContent.startsWith(CallController.signalPrefix)) {
+      final senderPeer = _peers[chatPeerFp] ??
+          _manualPeers[chatPeerFp] ??
+          rust_api.DiscoveredPeerCard(
+            instanceName: event.peerDeviceName ?? 'Closr Device',
+            deviceName: event.peerDeviceName ?? 'Closr Device',
+            fingerprint: chatPeerFp,
+            addresses: event.boundAddress != null ? [event.boundAddress!] : const [],
+            port: 61734,
+            pairingOpen: false,
+            isTrusted: true,
+            deviceType: 'unknown',
+            endpoints: event.boundAddress != null ? [event.boundAddress!] : const [],
+          );
+      unawaited(callController.handleIncomingSignal(
+        sender: senderPeer,
+        rawMessage: messageContent,
+      ));
+      if (rxJob != null) {
+        _activeJobs.remove(rxJob.id);
+      }
+      _syncWindowsTrayState();
+      notifyListeners();
+      return;
+    }
 
     if (isText && messageContent != null && messageContent.startsWith(_groupControlPrefix)) {
       try {

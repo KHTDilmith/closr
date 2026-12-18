@@ -133,12 +133,17 @@ impl TrustStore {
         let data = serde_json::to_vec_pretty(self)
             .map_err(|e| BesideError::Transfer(format!("Serialization error: {}", e)))?;
 
-        {
+        let write_result = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(&tmp_path)?;
             std::io::Write::write_all(&mut file, &data)?;
             file.sync_all()?;
+            std::fs::rename(&tmp_path, path)
+        })();
+        if let Err(e) = write_result {
+            // never leave stray `trust.tmp.<uuid>` files behind on a failed save
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e.into());
         }
-        std::fs::rename(&tmp_path, path)?;
         Ok(())
     }
 

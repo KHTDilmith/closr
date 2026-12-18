@@ -9,6 +9,7 @@ import '../src/rust/api/app_api.dart' as rust_api;
 import '../state/beside_state.dart';
 import '../theme/beside_theme.dart';
 import '../theme/device_svgs.dart';
+import 'call_screen.dart';
 import 'pro_upgrade_sheet.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -52,6 +53,7 @@ class _ChatScreenState extends State<ChatScreen> {
   int _pagedLimit = 50;
   bool _isLoadingMore = false;
   int _lastKnownTotalMessages = 0;
+  Timer? _livenessTimer;
 
   @override
   void initState() {
@@ -62,6 +64,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
     _scrollController.addListener(_onScroll);
 
+    unawaited(widget.state.probePeerLiveness(widget.peer.fingerprint));
+    _livenessTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted) {
+        unawaited(widget.state.probePeerLiveness(widget.peer.fingerprint));
+      }
+    });
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollToBottom(animated: false);
     });
@@ -69,6 +78,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _livenessTimer?.cancel();
     _scrollController.removeListener(_onScroll);
     widget.state.removeListener(_onStateUpdated);
     _textController.dispose();
@@ -91,8 +101,8 @@ class _ChatScreenState extends State<ChatScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _scrollController.hasClients) {
           final pos = _scrollController.position;
-          // Only auto-scroll to bottom if user is already near the bottom (within 80px)
-          if (pos.maxScrollExtent - pos.pixels <= 80) {
+          // With reverse: true, offset 0.0 is the bottom (latest message).
+          if (pos.pixels <= 80) {
             _scrollToBottom(animated: true);
           }
         }
@@ -102,22 +112,14 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _onScroll() {
     if (!_scrollController.hasClients || _isLoadingMore) return;
-    if (_scrollController.position.pixels <= _scrollController.position.minScrollExtent + 60) {
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 60) {
       final total = widget.state.getChatMessages(widget.peer.fingerprint).length;
       if (_pagedLimit < total) {
         _isLoadingMore = true;
-        final oldMaxScroll = _scrollController.position.maxScrollExtent;
-        final oldPixels = _scrollController.position.pixels;
         setState(() {
           _pagedLimit = (_pagedLimit + 50).clamp(0, total);
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _scrollController.hasClients) {
-            final delta = _scrollController.position.maxScrollExtent - oldMaxScroll;
-            if (delta > 0) {
-              _scrollController.jumpTo(oldPixels + delta);
-            }
-          }
           _isLoadingMore = false;
         });
       }
@@ -128,12 +130,12 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!_scrollController.hasClients) return;
     if (animated) {
       _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
+        0.0,
         duration: const Duration(milliseconds: 250),
         curve: Curves.easeOut,
       );
     } else {
-      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      _scrollController.jumpTo(0.0);
     }
   }
 
@@ -154,22 +156,14 @@ class _ChatScreenState extends State<ChatScreen> {
 
   String get _connectionStatusLabel {
     if (_isPeerOnline) {
-      return 'Connected';
+      return 'Online';
     }
-    final cached = widget.state.peerEndpointCacheEntry(widget.peer.fingerprint);
-    if (cached != null) {
-      return 'Searching...';
-    }
-    return 'Not on this network';
+    return 'Offline';
   }
 
   Color get _connectionStatusColor {
     if (_isPeerOnline) {
       return BesideColors.emerald;
-    }
-    final cached = widget.state.peerEndpointCacheEntry(widget.peer.fingerprint);
-    if (cached != null) {
-      return BesideColors.amber;
     }
     return BesideColors.textMuted;
   }
@@ -598,6 +592,44 @@ class _ChatScreenState extends State<ChatScreen> {
         ],
       ),
       actions: [
+        IconButton(
+          tooltip: _isPeerOnline ? 'Voice call' : 'Peer offline',
+          icon: Icon(
+            Icons.call_rounded,
+            color: _isPeerOnline ? BesideColors.emerald : BesideColors.textMuted,
+            size: 20,
+          ),
+          onPressed: _isPeerOnline
+              ? () {
+                  final nav = Navigator.of(context);
+                  unawaited(widget.state.callController.startCall(_currentPeer, video: false));
+                  nav.push(
+                    MaterialPageRoute(
+                      builder: (_) => CallScreen(controller: widget.state.callController),
+                    ),
+                  );
+                }
+              : null,
+        ),
+        IconButton(
+          tooltip: _isPeerOnline ? 'Video call' : 'Peer offline',
+          icon: Icon(
+            Icons.videocam_rounded,
+            color: _isPeerOnline ? BesideColors.accent : BesideColors.textMuted,
+            size: 21,
+          ),
+          onPressed: _isPeerOnline
+              ? () {
+                  final nav = Navigator.of(context);
+                  unawaited(widget.state.callController.startCall(_currentPeer, video: true));
+                  nav.push(
+                    MaterialPageRoute(
+                      builder: (_) => CallScreen(controller: widget.state.callController),
+                    ),
+                  );
+                }
+              : null,
+        ),
         IconButton(
           tooltip: 'Search conversation',
           icon: Icon(
@@ -1163,9 +1195,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
     return ListView.builder(
       controller: _scrollController,
+      reverse: true,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       itemCount: messages.length,
-      itemBuilder: (context, index) {
+      itemBuilder: (context, reversedIndex) {
+        final index = messages.length - 1 - reversedIndex;
         final message = messages[index];
         final showDateHeader = index == 0 ||
             !_isSameDay(messages[index - 1].timestamp, message.timestamp);

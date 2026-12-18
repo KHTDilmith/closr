@@ -1063,7 +1063,7 @@ class MainActivity : FlutterActivity() {
 
     private fun notifyDartNetworkChanged(event: String) {
         runOnUiThread {
-            if (event != "lost" && (isActivityResumed || backgroundVisibilityEnabled)) {
+            if (event != "lost" && (isActivityResumed || backgroundVisibilityEnabled || NetworkLocksController.areTransferLocksHeld())) {
                 NetworkLocksController.refreshMulticastLock(this@MainActivity)
             }
             locksMethodChannel?.invokeMethod(
@@ -1088,14 +1088,14 @@ class MainActivity : FlutterActivity() {
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
                 .build()
-            val lanCallback = createNetworkCallback()
+            val lanCallback = createNetworkCallback(isLanCallback = true)
             cm.registerNetworkCallback(lanRequest, lanCallback)
             connectivityCallbacks.add(lanCallback)
 
             // Default network too (USB tethering, VPN-less fallbacks). Events for a network
             // already reported by the callback above are de-duplicated by handle/signature.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                val defaultCallback = createNetworkCallback()
+                val defaultCallback = createNetworkCallback(isLanCallback = false)
                 cm.registerDefaultNetworkCallback(defaultCallback)
                 connectivityCallbacks.add(defaultCallback)
             }
@@ -1110,10 +1110,16 @@ class MainActivity : FlutterActivity() {
      * intentionally NOT forwarded: it fires on every signal-strength update, and each
      * forward would refresh the multicast lock, re-check the binding and re-query discovery.
      */
-    private fun createNetworkCallback(): ConnectivityManager.NetworkCallback {
+    private fun createNetworkCallback(isLanCallback: Boolean): ConnectivityManager.NetworkCallback {
+        val prefix = if (isLanCallback) 1L else 2L
         return object : ConnectivityManager.NetworkCallback() {
+            private fun keyFor(network: Network): Long = (network.networkHandle shl 2) or prefix
+
             override fun onAvailable(network: Network) {
-                val handle = network.networkHandle
+                if (isLanCallback) {
+                    bindWifiIfLanOnly(network)
+                }
+                val handle = keyFor(network)
                 val isNew = synchronized(knownNetworkSignatures) {
                     if (knownNetworkSignatures.containsKey(handle)) {
                         false
@@ -1126,8 +1132,11 @@ class MainActivity : FlutterActivity() {
             }
 
             override fun onLost(network: Network) {
+                if (isLanCallback) {
+                    unbindWifiIfBound(network)
+                }
                 val wasKnown = synchronized(knownNetworkSignatures) {
-                    knownNetworkSignatures.remove(network.networkHandle) != null
+                    knownNetworkSignatures.remove(keyFor(network)) != null
                 }
                 if (wasKnown) notifyDartNetworkChanged("lost")
             }
@@ -1135,12 +1144,40 @@ class MainActivity : FlutterActivity() {
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                 val signature = linkSignature(linkProperties)
                 val changed = synchronized(knownNetworkSignatures) {
-                    val previous = knownNetworkSignatures.put(network.networkHandle, signature)
+                    val previous = knownNetworkSignatures.put(keyFor(network), signature)
                     previous != signature
                 }
                 if (changed) notifyDartNetworkChanged("linkPropertiesChanged")
             }
         }
+    }
+
+    private var boundLanNetworkHandle: Long? = null
+
+    private fun bindWifiIfLanOnly(network: Network) {
+        try {
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val caps = cm.getNetworkCapabilities(network) ?: return
+            val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            if (isWifi && !hasInternet) {
+                cm.bindProcessToNetwork(network)
+                boundLanNetworkHandle = network.networkHandle
+                android.util.Log.i(TAG, "Bound process to LAN-only Wi-Fi network so cellular does not hijack LAN traffic")
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "bindWifiIfLanOnly failed: ${e.message}")
+        }
+    }
+
+    private fun unbindWifiIfBound(network: Network) {
+        try {
+            if (boundLanNetworkHandle == network.networkHandle) {
+                val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+                cm.bindProcessToNetwork(null)
+                boundLanNetworkHandle = null
+            }
+        } catch (_: Exception) {}
     }
 
     /** Stable fingerprint of a link: interface name plus sorted IP addresses. */

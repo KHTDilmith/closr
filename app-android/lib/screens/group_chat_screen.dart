@@ -105,7 +105,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scrollController.hasClients) {
         final pos = _scrollController.position;
-        if (pos.maxScrollExtent - pos.pixels <= 80) {
+        if (pos.pixels <= 80) {
           _scrollToBottom(animated: true);
         }
       }
@@ -114,22 +114,14 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
 
   void _onScroll() {
     if (!_scrollController.hasClients || _isLoadingMore) return;
-    if (_scrollController.position.pixels <= _scrollController.position.minScrollExtent + 60) {
+    if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent - 60) {
       final total = widget.state.getChatMessages(_currentGroup.id).length;
       if (_pagedLimit < total) {
         _isLoadingMore = true;
-        final oldMaxScroll = _scrollController.position.maxScrollExtent;
-        final oldPixels = _scrollController.position.pixels;
         setState(() {
           _pagedLimit = (_pagedLimit + 50).clamp(0, total);
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _scrollController.hasClients) {
-            final delta = _scrollController.position.maxScrollExtent - oldMaxScroll;
-            if (delta > 0) {
-              _scrollController.jumpTo(oldPixels + delta);
-            }
-          }
           _isLoadingMore = false;
         });
       }
@@ -138,15 +130,14 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
 
   void _scrollToBottom({bool animated = true}) {
     if (!_scrollController.hasClients) return;
-    final target = _scrollController.position.maxScrollExtent;
     if (animated) {
       _scrollController.animateTo(
-        target,
+        0.0,
         duration: const Duration(milliseconds: 250),
         curve: Curves.easeOut,
       );
     } else {
-      _scrollController.jumpTo(target);
+      _scrollController.jumpTo(0.0);
     }
   }
 
@@ -1331,10 +1322,11 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                   ? _buildEmptyGroupChatState()
                   : ListView.builder(
                       controller: _scrollController,
+                      reverse: true,
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                       itemCount: messages.length,
-                      itemBuilder: (context, index) {
-                        final msg = messages[index];
+                      itemBuilder: (context, reversedIndex) {
+                        final msg = messages[messages.length - 1 - reversedIndex];
                         return _buildChatBubble(msg);
                       },
                     ),

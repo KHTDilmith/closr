@@ -153,13 +153,26 @@ pub async fn finalize_part_file(
             .open(&candidate_path)
             .await
         {
-            Ok(mut claimed_file) => {
+            Ok(file) => {
+                // Keep the claim only once its contents are durable. Drop also runs on cancellation.
+                struct Claim<'a>(Option<&'a Path>);
+                impl Drop for Claim<'_> {
+                    fn drop(&mut self) {
+                        if let Some(path) = self.0 {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                }
+                let mut claim = Claim(Some(&candidate_path));
+                let mut claimed_file = file;
                 let mut part_file = tokio::fs::File::open(part_path).await?;
                 tokio::io::copy(&mut part_file, &mut claimed_file).await?;
                 claimed_file.sync_all().await?;
 
                 drop(claimed_file);
                 drop(part_file);
+                claim.0 = None;
+                drop(claim);
 
                 // Clean up .part file
                 let _ = tokio::fs::remove_file(part_path).await;
@@ -299,5 +312,13 @@ mod tests {
             b"complete valid pdf data"
         );
         assert!(stale_part.exists());
+    }
+
+    #[tokio::test]
+    async fn failed_copy_releases_destination() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("absent.part");
+        assert!(finalize_part_file(&missing, dir.path(), "document").await.is_err());
+        assert!(!dir.path().join("document").exists());
     }
 }

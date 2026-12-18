@@ -15,7 +15,7 @@ Directory _resolveArtifactDir() {
     if (!d.existsSync()) d.createSync(recursive: true);
     return d;
   }
-  const defaultPath = r'C:\Users\KHThi\.gemini\antigravity-cli\brain\ad195a36-af5f-4419-bbc7-5b370fb27930';
+  const defaultPath = 'build/dpi_screenshots';
   try {
     final d = Directory(defaultPath);
     if (d.existsSync()) return d;

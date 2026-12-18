@@ -39,7 +39,7 @@ fn run_multithread_opt_c(dest_dir: &Path, num_threads: usize, total_files: usize
                 // 2. Rename & parent dir sync (Option C)
                 std::fs::rename(&part_path, &final_path).unwrap();
                 #[cfg(unix)]
-                if let Ok(dir) = File::open(&*dest_dir) {
+                if let Ok(dir) = std::fs::File::open(&*dest_dir) {
                     let _ = dir.sync_all();
                 }
 

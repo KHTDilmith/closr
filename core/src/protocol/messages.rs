@@ -296,7 +296,22 @@ impl ControlMessage {
                         files.len()
                     )));
                 }
-                let calc_bytes: u64 = files.iter().map(|f| f.size).sum();
+                // checked_add: an unchecked sum wraps in release builds (letting a hostile peer announce
+                // a tiny total while streaming exabytes past the storage check) and panics in debug.
+                let calc_bytes: u64 = files
+                    .iter()
+                    .try_fold(0u64, |acc, f| acc.checked_add(f.size))
+                    .ok_or_else(|| {
+                        ProtocolError::InvalidFrame(
+                            "Manifest file sizes overflow a 64-bit total".to_string(),
+                        )
+                    })?;
+                let mut seen_indexes = std::collections::HashSet::with_capacity(files.len());
+                if !files.iter().all(|f| seen_indexes.insert(f.file_index)) {
+                    return Err(ProtocolError::InvalidFrame(
+                        "Manifest contains duplicate file_index values".to_string(),
+                    ));
+                }
                 if *total_bytes != calc_bytes {
                     return Err(ProtocolError::InvalidFrame(format!(
                         "Manifest total_bytes {} does not match sum of file sizes {}",
@@ -391,5 +406,48 @@ impl<'de> serde::de::Deserialize<'de> for NoDuplicateKeys {
         }
 
         deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+#[cfg(test)]
+mod manifest_hardening_tests {
+    use super::*;
+
+    fn batch(entries: Vec<(u32, u64)>, total_bytes: u64) -> ControlMessage {
+        let files: Vec<ManifestEntry> = entries
+            .into_iter()
+            .map(|(i, size)| ManifestEntry {
+                file_index: i,
+                relpath: format!("f{}", i),
+                size,
+                mtime: None,
+            })
+            .collect();
+        ControlMessage::BatchTransferRequest {
+            version: PROTOCOL_VERSION,
+            transfer_id: Uuid::new_v4(),
+            total_files: files.len() as u32,
+            total_bytes,
+            files,
+        }
+    }
+
+    #[test]
+    fn manifest_size_overflow_is_rejected_not_wrapped() {
+        // 2^63 + 2^63 wraps to 0: previously total_bytes == 0 passed validation.
+        let msg = batch(vec![(0, 1 << 63), (1, 1 << 63)], 0);
+        assert!(msg.validate().is_err());
+        let bytes = msg.serialize().unwrap();
+        assert!(ControlMessage::deserialize(&bytes).is_err());
+    }
+
+    #[test]
+    fn manifest_duplicate_indexes_rejected() {
+        assert!(batch(vec![(3, 10), (3, 10)], 20).validate().is_err());
+    }
+
+    #[test]
+    fn well_formed_manifest_accepted() {
+        assert!(batch(vec![(0, 10), (1, 20)], 30).validate().is_ok());
     }
 }
