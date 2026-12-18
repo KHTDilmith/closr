@@ -1,0 +1,53 @@
+{
+  "$schema": "./schema/release-platform.schema.json",
+  "schemaVersion": 1,
+  "platform": "windows",
+  "channel": "stable",
+  "version": "0.3.1",
+  "buildNumber": 14,
+  "coreVersion": "0.3.0",
+  "releaseDate": "2026-11-17",
+  "minSupportedVersion": "0.1.0",
+  "mandatory": false,
+  "name": "Closr",
+  "tagline": "Fast. Private. Together. \u2014 Send it. It's there.",
+  "shortDescription": "Direct local file, folder & text sharing between Windows and Android over Wi-Fi. Mutual TLS 1.3, zero cloud, zero accounts.",
+  "appId": "{9B78B45B-25F1-4F29-B101-C992E364372D}",
+  "releaseNotesUrl": "https://github.com/TyranoxHQ/closr/releases/tag/windows-v0.3.1",
+  "releaseNotes": "### Beside v0.2.0 (Windows)\n\n- Decoupled platform release cycle\n- Hardened feed verification with Ed25519 signatures\n- Fail-closed cryptographic release checking\n- Preserved mutual TLS 1.3 local-first sharing",
+  "urls": {
+    "website": "https://beside-license-worker.khthisald.workers.dev",
+    "licenseServer": "https://beside-license-worker.khthisald.workers.dev",
+    "githubRepo": "https://github.com/thisma-labs/beside-windows-support",
+    "downloadPortal": "https://beside-license-worker.khthisald.workers.dev/download/windows",
+    "gumroad": "https://thismalabs.gumroad.com/l/beside-pro",
+    "itch": "https://thisma-labs.itch.io/beside",
+    "sourceforge": "https://sourceforge.net/projects/beside-windows"
+  },
+  "artifacts": {
+    "installer": {
+      "kind": "installer",
+      "filename": "Closr-Setup-v0.3.1-x64.exe",
+      "url": "https://github.com/thisma-labs/beside-windows-support/releases/download/windows-v0.3.0/Beside-Setup-v0.3.0-x64.exe",
+      "sizeBytes": 13783404,
+      "sizeDisplay": "13.14 MB",
+      "sha256": "b8ad9665145e3be75cbb0fdcdf26009ada92d625cf80a51eef48bece5ba29002",
+      "arch": "x64"
+    },
+    "portable": {
+      "kind": "portable",
+      "filename": "Closr-v0.3.1-Windows-x64.zip",
+      "url": "https://github.com/thisma-labs/beside-windows-support/releases/download/windows-v0.3.0/Beside-v0.3.0-Windows-x64.zip",
+      "sizeBytes": 16198894,
+      "sizeDisplay": "15.45 MB",
+      "sha256": "30a7dba2827cd99f099106f34043e7883f45384a993606fab8a6e890b04e4715",
+      "arch": "x64"
+    }
+  },
+  "pricing": {
+    "proUsd": "$14.99",
+    "proTier": "lifetime",
+    "maxDevices": 3
+  },
+  "signature": null
+}

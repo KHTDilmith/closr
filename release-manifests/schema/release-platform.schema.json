@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "BesidePlatformReleaseSpec",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "platform",
+    "channel",
+    "version",
+    "releaseDate",
+    "minSupportedVersion",
+    "mandatory",
+    "artifacts"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "platform": {
+      "type": "string",
+      "enum": ["windows", "android"]
+    },
+    "channel": {
+      "type": "string",
+      "enum": ["stable", "beta", "staging"]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$"
+    },
+    "buildNumber": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "versionCode": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "coreVersion": {
+      "type": "string"
+    },
+    "releaseDate": {
+      "type": "string",
+      "format": "date"
+    },
+    "minSupportedVersion": {
+      "type": "string"
+    },
+    "mandatory": {
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "tagline": {
+      "type": "string"
+    },
+    "shortDescription": {
+      "type": "string"
+    },
+    "appId": {
+      "type": "string"
+    },
+    "applicationId": {
+      "type": "string"
+    },
+    "releaseNotesUrl": {
+      "type": "string",
+      "format": "uri"
+    },
+    "releaseNotes": {
+      "type": "string"
+    },
+    "urls": {
+      "type": "object"
+    },
+    "artifacts": {
+      "type": "object"
+    },
+    "pricing": {
+      "type": "object"
+    },
+    "signature": {
+      "type": ["string", "null"]
+    }
+  }
+}

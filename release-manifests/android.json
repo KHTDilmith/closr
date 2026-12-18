@@ -1,0 +1,44 @@
+{
+  "$schema": "./schema/release-platform.schema.json",
+  "schemaVersion": 1,
+  "platform": "android",
+  "channel": "stable",
+  "version": "0.3.0",
+  "versionCode": 13,
+  "coreVersion": "0.3.0",
+  "releaseDate": "2026-11-13",
+  "minSupportedVersion": "0.1.0",
+  "mandatory": false,
+  "name": "Beside",
+  "tagline": "Fast. Private. Together. \u2014 Send it. It's there.",
+  "shortDescription": "Direct local file, folder & text sharing between Windows and Android over Wi-Fi. Mutual TLS 1.3, zero cloud, zero accounts.",
+  "applicationId": "com.beside.app",
+  "releaseNotesUrl": "https://github.com/thisma-labs/beside-android-support/releases/tag/android-v0.3.0",
+  "releaseNotes": "### Beside v0.2.0 (Android)\n\n- Decoupled platform release cycle\n- Hardened feed verification with Ed25519 signatures\n- Fail-closed cryptographic release checking\n- Preserved mutual TLS 1.3 local-first sharing",
+  "urls": {
+    "website": "https://beside-license-worker.khthisald.workers.dev",
+    "licenseServer": "https://beside-license-worker.khthisald.workers.dev",
+    "githubRepo": "https://github.com/thisma-labs/beside-android-support",
+    "downloadPortal": "https://beside-license-worker.khthisald.workers.dev/download/android",
+    "gumroad": "https://thismalabs.gumroad.com/l/beside-pro",
+    "itch": "https://thisma-labs.itch.io/beside",
+    "sourceforge": "https://sourceforge.net/projects/beside-android"
+  },
+  "artifacts": {
+    "apk": {
+      "kind": "apk",
+      "filename": "Beside-v0.3.0-Android-arm64.apk",
+      "url": "https://github.com/thisma-labs/beside-android-support/releases/download/android-v0.3.0/Beside-v0.3.0-Android-arm64.apk",
+      "sizeBytes": 29265436,
+      "sizeDisplay": "27.91 MB",
+      "sha256": "4c8f371fe51afdaca3ad43b36ddbf1f58095ca083e2efe1fb269853b81fd0d84",
+      "arch": "arm64-v8a"
+    }
+  },
+  "pricing": {
+    "proUsd": "$14.99",
+    "proTier": "lifetime",
+    "maxDevices": 3
+  },
+  "signature": null
+}

@@ -1,0 +1,47 @@
+{
+  "$schema": "./release-manifests/schema/release-config.schema.json",
+  "description": "Beside Platform Release Configuration Example. Copy to release.config.json for local/CI overrides.",
+  "platforms": {
+    "windows": {
+      "platform": "windows",
+      "owner": "thisma-labs",
+      "repo": "beside-windows-support",
+      "tagPrefix": "windows-v",
+      "releasesUrl": "https://github.com/thisma-labs/beside-windows-support/releases",
+      "pagesUrl": "https://thisma-labs.github.io/beside-windows-support",
+      "feedUrl": "https://thisma-labs.github.io/beside-windows-support/releases/windows/latest.json",
+      "historyUrl": "https://thisma-labs.github.io/beside-windows-support/releases/windows/history.json",
+      "signingPublicKeyHex": ""
+    },
+    "android": {
+      "platform": "android",
+      "owner": "thisma-labs",
+      "repo": "beside-android-support",
+      "tagPrefix": "android-v",
+      "releasesUrl": "https://github.com/thisma-labs/beside-android-support/releases",
+      "pagesUrl": "https://thisma-labs.github.io/beside-android-support",
+      "feedUrl": "https://thisma-labs.github.io/beside-android-support/releases/android/latest.json",
+      "historyUrl": "https://thisma-labs.github.io/beside-android-support/releases/android/history.json",
+      "signingPublicKeyHex": ""
+    }
+  },
+  "worker": {
+    "baseUrl": "https://beside-license-worker.khthisald.workers.dev",
+    "releasesEndpointTemplate": "https://beside-license-worker.khthisald.workers.dev/api/v1/releases/{platform}/latest",
+    "upstreamOrigins": {
+      "windows": "https://thisma-labs.github.io/beside-windows-support",
+      "android": "https://thisma-labs.github.io/beside-android-support"
+    }
+  },
+  "legal": {
+    "privacyUrl": "https://beside-license-worker.khthisald.workers.dev/legal/privacy",
+    "termsUrl": "https://beside-license-worker.khthisald.workers.dev/legal/terms",
+    "refundsUrl": "https://beside-license-worker.khthisald.workers.dev/legal/refunds"
+  },
+  "legacyBridge": {
+    "owner": "thisma-labs",
+    "repo": "beside",
+    "bridgeVersion": "0.2.0",
+    "releasesUrl": "https://github.com/thisma-labs/beside/releases"
+  }
+}
