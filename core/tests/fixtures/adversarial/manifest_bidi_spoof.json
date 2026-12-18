@@ -1,0 +1,14 @@
+{
+  "type": "batch_transfer_request",
+  "version": 2,
+  "transfer_id": "00000000-0000-0000-0000-000000000003",
+  "total_files": 1,
+  "total_bytes": 20,
+  "files": [
+    {
+      "file_index": 0,
+      "relpath": "invoice\u202Efdp.exe",
+      "size": 20
+    }
+  ]
+}

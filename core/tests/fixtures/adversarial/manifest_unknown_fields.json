@@ -1,0 +1,15 @@
+{
+  "type": "batch_transfer_request",
+  "version": 2,
+  "transfer_id": "00000000-0000-0000-0000-000000000004",
+  "total_files": 1,
+  "total_bytes": 5,
+  "malicious_injected_field": "exploit_payload_attempt",
+  "files": [
+    {
+      "file_index": 0,
+      "relpath": "safe.txt",
+      "size": 5
+    }
+  ]
+}

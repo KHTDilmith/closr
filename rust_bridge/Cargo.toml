@@ -1,0 +1,25 @@
+[package]
+name = "rust_bridge"
+version = "0.3.0"
+edition = "2021"
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = []
+test-helpers = []
+store = ["beside-core/store"]
+
+[dependencies]
+beside-core = { path = "../core" }
+flutter_rust_bridge = "=2.13.0"
+tokio = { version = "1.40", features = ["rt-multi-thread", "net", "io-util", "fs", "sync", "time", "macros"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging"] }
+sha2 = "0.10"
+uuid = { version = "1.10", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = "3.12"
+serde_json = "1.0"

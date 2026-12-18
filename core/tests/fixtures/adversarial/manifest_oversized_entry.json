@@ -1,0 +1,14 @@
+{
+  "type": "batch_transfer_request",
+  "version": 2,
+  "transfer_id": "00000000-0000-0000-0000-000000000005",
+  "total_files": 1,
+  "total_bytes": 109951162777600,
+  "files": [
+    {
+      "file_index": 0,
+      "relpath": "huge_100tb.bin",
+      "size": 109951162777600
+    }
+  ]
+}

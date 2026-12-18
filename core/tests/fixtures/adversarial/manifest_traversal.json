@@ -1,0 +1,14 @@
+{
+  "type": "batch_transfer_request",
+  "version": 2,
+  "transfer_id": "00000000-0000-0000-0000-000000000001",
+  "total_files": 1,
+  "total_bytes": 13,
+  "files": [
+    {
+      "file_index": 0,
+      "relpath": "../../etc/passwd",
+      "size": 13
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "lastStoreVersion": "1.3.14.0",
+  "updatedAt": "2026-11-17",
+  "note": "Tracked monotonic version floor for Microsoft Store MSIX builds. Build fails unless pubspec Major.Minor.Build.0 is strictly greater."
+}

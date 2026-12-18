@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="520" viewBox="0 0 600 520">
+<defs>
+  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#41444A"/>
+    <stop offset=".45" stop-color="#17191D"/>
+    <stop offset="1" stop-color="#08090B"/>
+  </linearGradient>
+  <linearGradient id="side" x1="0" y1="0" x2="1" y2="0">
+    <stop stop-color="#8E9197"/>
+    <stop offset=".5" stop-color="#D9D9DB"/>
+    <stop offset="1" stop-color="#777A80"/>
+  </linearGradient>
+  <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+    <feGaussianBlur stdDeviation="10"/>
+  </filter>
+</defs>
+
+<!-- Soft shadow -->
+<ellipse cx="300" cy="460" rx="128" ry="13"
+         fill="#202124" opacity=".17" filter="url(#shadow)"/>
+
+<!-- Outer metallic frame -->
+<rect x="183" y="25" width="234" height="425" rx="37"
+      fill="url(#side)" stroke="#202124" stroke-width="2"/>
+
+<!-- Dark phone body -->
+<rect x="188" y="22" width="224" height="425" rx="35"
+      fill="url(#metal)" stroke="#202124" stroke-width="2.5"/>
+
+<!-- White screen -->
+<rect x="200" y="36" width="200" height="397" rx="26"
+      fill="#FFFFFF" stroke="#08090B" stroke-width="1.5"/>
+
+<!-- Front camera and speaker island -->
+<rect x="252" y="42" width="96" height="19" rx="9.5"
+      fill="#17191D"/>
+<circle cx="334" cy="51.5" r="3" fill="#55585F"/>
+
+<!-- Left-side buttons -->
+<rect x="180" y="115" width="5" height="43" rx="2.5"
+      fill="#A6A9AF" stroke="#202124"/>
+<rect x="180" y="169" width="5" height="30" rx="2.5"
+      fill="#A6A9AF" stroke="#202124"/>
+
+<!-- Right-side button -->
+<rect x="415" y="132" width="5" height="58" rx="2.5"
+      fill="#A6A9AF" stroke="#202124"/>
+</svg>

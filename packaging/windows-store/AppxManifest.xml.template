@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 desktop desktop2 desktop4 desktop5 com rescap">
+
+  <Identity
+    Name="__STORE_IDENTITY_NAME__"
+    Publisher="__STORE_PUBLISHER__"
+    Version="__MSIX_VERSION__"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Closr</DisplayName>
+    <PublisherDisplayName>__STORE_PUBLISHER_DISPLAY_NAME__</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Direct local file, folder, and text sharing between Windows and Android over Wi-Fi. Mutual TLS 1.3, zero cloud, zero accounts.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily
+      Name="Windows.Desktop"
+      MinVersion="10.0.19041.0"
+      MaxVersionTested="10.0.26100.0" />
+    <PackageDependency
+      Name="Microsoft.VCLibs.140.00.UWPDesktop"
+      MinVersion="14.0.30704.0"
+      Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="Closr"
+      Executable="Closr.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Closr"
+        Description="Local-first file and text sharing over Wi-Fi."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+
+      <Extensions>
+        <!-- Startup task managed by Windows Settings / StartupTask API -->
+        <uap5:Extension
+          Category="windows.startupTask"
+          Executable="Closr.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask
+            TaskId="ClosrStartupTask"
+            Enabled="false"
+            DisplayName="Closr" />
+        </uap5:Extension>
+
+        <!-- Dedicated Store toast activator CLSID (distinct from Direct build's {D8B5E2A1-4F3C-4A9E-8C2B-1E5D6F7A8B9C}) -->
+        <desktop:Extension Category="windows.toastNotificationActivation">
+          <desktop:ToastNotificationActivation ToastActivatorCLSID="7A4E9C32-6B1D-4E8A-9F25-3C8D1A7E6B40" />
+        </desktop:Extension>
+
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer
+              Executable="Closr.exe"
+              Arguments="--toast-activated"
+              DisplayName="Closr Store Toast Activator">
+              <com:Class Id="7A4E9C32-6B1D-4E8A-9F25-3C8D1A7E6B40" />
+            </com:ExeServer>
+            <com:SurrogateServer DisplayName="Closr Context Menu">
+              <com:Class
+                Id="C9D4E8F1-3A7B-4C2D-9E15-6F8A2B4C7D91"
+                Path="ClosrContextMenu.dll"
+                ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+
+        <!--
+          Option 1 (Approved): IExplorerCommand COM surrogate DLL for files (*) and folders (Directory).
+          Appears directly in the Windows 11 top-level context menu (and Windows 10 classic menu),
+          passing the full IShellItemArray over \\.\pipe\Closr_Store_IPC_<SID> in one Invoke.
+        -->
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb
+                Id="SendWithClosrFile"
+                Clsid="C9D4E8F1-3A7B-4C2D-9E15-6F8A2B4C7D91" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb
+                Id="SendWithClosrFolder"
+                Clsid="C9D4E8F1-3A7B-4C2D-9E15-6F8A2B4C7D91" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Extensions>
+    <!--
+      Inbound Windows Defender Firewall rules registered by MSIX at install time.
+      Requires only rescap:runFullTrust. Default network profile ("domainAndPrivate",
+      covering both "private" and "domain" per DesktopManifestSchema_v2.xsd
+      ST_FirewallRuleProfile) is configured in one place via DEFAULT_FIREWALL_PROFILE
+      in scripts/build_windows_store.py (__STORE_FIREWALL_PROFILE__).
+    -->
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="Closr.exe">
+        <!-- Inbound mDNS peer discovery (UDP local port 5353) -->
+        <desktop2:Rule
+          Direction="in"
+          IPProtocol="UDP"
+          LocalPortMin="5353"
+          LocalPortMax="5353"
+          Profile="__STORE_FIREWALL_PROFILE__" />
+        <!-- Inbound TLS 1.3 transfer listener (TCP 61734 + ephemeral fallback; not port-restricted) -->
+        <desktop2:Rule
+          Direction="in"
+          IPProtocol="TCP"
+          Profile="__STORE_FIREWALL_PROFILE__" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+  </Extensions>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

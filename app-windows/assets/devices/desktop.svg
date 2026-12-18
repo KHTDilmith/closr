@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700" viewBox="0 0 1000 700">
+<defs>
+  <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+    <stop stop-color="#F4F4F5"/>
+    <stop offset="1" stop-color="#AEB1B6"/>
+  </linearGradient>
+  <filter id="shadow"><feGaussianBlur stdDeviation="12"/></filter>
+</defs>
+<ellipse cx="500" cy="620" rx="270" ry="20" fill="#202124" opacity=".15" filter="url(#shadow)"/>
+<!-- Wider widescreen monitor -->
+<rect x="100" y="55" width="800" height="420" rx="20" fill="#17191D" stroke="#202124" stroke-width="3"/>
+<rect x="117" y="72" width="766" height="386" rx="5" fill="#FFFFFF"/>
+<circle cx="500" cy="63" r="3" fill="#55585F"/>
+<!-- Centered stand -->
+<path d="M455 475 L545 475 L560 550 L440 550 Z"
+      fill="url(#metal)" stroke="#202124" stroke-width="2"/>
+<path d="M440 547 L560 547 L620 581 Q625 587 610 589 L390 589 Q375 587 380 581 Z"
+      fill="url(#metal)" stroke="#202124" stroke-width="2"/>
+<path d="M390 581 Q500 590 610 581" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+</svg>

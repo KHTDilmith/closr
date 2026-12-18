@@ -1,0 +1,2 @@
+"Timestamp","ElapsedSeconds","ProcessCount","PrivateWorkingSetMB","WorkingSetTotalMB","PrivateBytesMB","CpuPercentOneCore","CpuPercentTotal","ThreadCount","HandleCount","IOReadBytesPerSec","IOWriteBytesPerSec"
+"2026-10-27 08:37:07.474","2.44","1","418.2","471.92","468.06","0","0","58","925","45511","0"

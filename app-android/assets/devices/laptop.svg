@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="620" viewBox="0 0 900 620">
+<defs>
+  <linearGradient id="metal" x1="0" y1="0" x2="0.2" y2="1">
+    <stop stop-color="#F4F4F5"/>
+    <stop offset=".5" stop-color="#D9D9DB"/>
+    <stop offset="1" stop-color="#AEB1B6"/>
+  </linearGradient>
+  <filter id="shadow"><feGaussianBlur stdDeviation="12"/></filter>
+</defs>
+<ellipse cx="450" cy="515" rx="340" ry="18" fill="#202124" opacity=".15" filter="url(#shadow)"/>
+<!-- Wide display -->
+<rect x="155" y="45" width="590" height="365" rx="17" fill="#17191D" stroke="#202124" stroke-width="3"/>
+<rect x="171" y="61" width="558" height="333" rx="5" fill="#FFFFFF"/>
+<circle cx="450" cy="52" r="3" fill="#55585F"/>
+<!-- Base matches the display width -->
+<path d="M155 410 L745 410 L810 485 Q815 493 798 496 L102 496 Q85 493 90 485 Z"
+      fill="url(#metal)" stroke="#202124" stroke-width="2"/>
+<path d="M155 410 L745 410 L766 435 L134 435 Z"
+      fill="#D9D9DB" stroke="#AEB1B6"/>
+<!-- Trackpad -->
+<path d="M350 420 L550 420 L570 438 L330 438 Z"
+      fill="#B8BBC0" stroke="#A4A6AB"/>
+<path d="M100 488 Q450 501 800 488" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+</svg>

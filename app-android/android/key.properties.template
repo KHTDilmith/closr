@@ -1,0 +1,7 @@
+# Beside Release Signing Template
+# Copy this file to key.properties and fill in your keystore values.
+# NEVER commit key.properties or keystore files to version control!
+keyAlias=beside_release_key
+keyPassword=your_key_password_here
+storeFile=../keystores/beside_release.keystore
+storePassword=your_store_password_here
